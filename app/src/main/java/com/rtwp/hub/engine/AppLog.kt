@@ -26,7 +26,7 @@ object AppLog {
 
     @Volatile var verbose = false
     /** Писать в logcat каждый DNS-запрос (для отладки). */
-    @Volatile var traceDns = true
+    @Volatile var traceDns = false
 
     fun d(msg: String) { if (verbose) add(Level.DEBUG, msg) else Log.d("RTWP", msg) }
     fun i(msg: String) = add(Level.INFO, msg)
