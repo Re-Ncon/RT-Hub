@@ -6,7 +6,26 @@ import kotlin.random.Random
 
 /** Кнопка «Проверить»: спрашиваем у выбранного DNS адреса ИИ-сервисов и пишем в лог. */
 object DnsCheck {
-    private val hosts = listOf("chatgpt.com", "gemini.google.com", "claude.ai")
+    private val hosts = listOf("chatgpt.com", "gemini.google.com", "robinfrontend-pa.googleapis.com", "claude.ai")
+
+    /** Все hosts-списки: какие серверы реально пропускают HTTPS к Gemini и ChatGPT. */
+    fun checkLists(ctx: android.content.Context) {
+        for (src in HostsList.sources) {
+            val t = HostsList.load(ctx, src.id) ?: try { HostsList.download(ctx, src.id) } catch (e: Exception) {
+                AppLog.e("${src.title}: не скачать (${e.message})"); continue
+            }
+            for (h in listOf("gemini.google.com", "chatgpt.com")) {
+                val ips = t.v4[h]
+                if (ips == null) { AppLog.i("${src.title} · $h: нет в списке"); continue }
+                val res = java.util.concurrent.ConcurrentHashMap<String, String>()
+                val th = ips.take(8).map { ip -> Thread { res[ip] = HostsList.httpsCheck(ip, h) }.also { it.start() } }
+                th.forEach { it.join(15_000) }
+                val ok = res.filterValues { it.contains("✅") }
+                AppLog.i("${src.title} · $h: работают ${ok.size} из ${th.size}" +
+                    if (ok.isNotEmpty()) " (${ok.keys.joinToString()})" else " ❌")
+            }
+        }
+    }
 
     fun run(url: String, table: HostsList.Table? = null) {
         AppLog.i("── Проверка DNS: " + (table?.let { HostsList.byId(it.sourceId)?.title + " + " } ?: "") +
@@ -18,7 +37,7 @@ object DnsCheck {
             for (h in hosts) {
                 val fromList = table?.lookup(h)
                 if (fromList != null) {
-                    val res = fromList.take(4).joinToString { ip -> "$ip " + if (tcpCheck(ip).endsWith("✅")) "✅" else "❌" }
+                    val res = fromList.take(3).joinToString { ip -> "$ip " + HostsList.httpsCheck(ip, h) }
                     AppLog.i("$h → из списка: $res")
                     continue
                 }

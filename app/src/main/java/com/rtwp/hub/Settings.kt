@@ -52,6 +52,16 @@ class Settings(ctx: Context) {
         get() = p.getString("hosts", HostsList.DEFAULT) ?: HostsList.DEFAULT
         set(v) = p.edit().putString("hosts", v).apply()
 
+    /** Обновлять hosts-список раз в сутки. */
+    var hostsAuto: Boolean
+        get() = p.getBoolean("hosts_auto", true)
+        set(v) = p.edit().putBoolean("hosts_auto", v).apply()
+
+    /** Российские сайты: doh / yandex / system (см. DnsTun). */
+    var ruDns: String
+        get() = p.getString("ru_dns", "yandex") ?: "yandex"
+        set(v) = p.edit().putString("ru_dns", v).apply()
+
     /** DoH-адрес выбранного DNS-сервиса. */
     fun dnsUrl(): String =
         if (dnsProvider == DnsProviders.CUSTOM) dnsCustomUrl.trim()

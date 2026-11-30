@@ -81,12 +81,14 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
             val qn = HostsList.question(query)
             val ips = qn?.let { t.lookup(it.first) }
             if (qn != null && ips != null) {
+                AppLog.d("q ${qn.first} t${qn.second} → список ${ips.joinToString()}")
                 hostsHits.incrementAndGet()
                 answered.incrementAndGet()
                 if (running) write(buildReply(req, ihl, HostsList.answer(query, qn.second, ips)))
                 return
             }
         }
+        if (AppLog.traceDns) HostsList.question(query)?.let { AppLog.d("q ${it.first} t${it.second} → DNS") }
         val key = cacheKey(query)
         val now = System.currentTimeMillis()
         var resp: ByteArray? = cache[key]?.takeIf { it.second > now }?.first?.copyOf()?.also {
@@ -118,7 +120,20 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
     private val dohFails = AtomicInteger()
 
     /** Путь запроса: DoH сервиса → обычный DNS сервиса по IP → DNS сети. */
+    /** Российские сайты (.ru, .su, .рф): "doh" — как все, "yandex" — Яндекс DNS, "system" — DNS провайдера. */
+    @Volatile var ruMode: String = RU_YANDEX
+
     private fun resolve(q: ByteArray): ByteArray {
+        if (ruMode != RU_DOH) {
+            val qn = HostsList.question(q)?.first
+            if (qn != null && isRu(qn)) {
+                val servers = if (ruMode == RU_YANDEX) YANDEX else systemDns
+                for (ip in servers) {
+                    try { return UdpDns.query(ip, q) } catch (_: Exception) {}
+                }
+                // не ответили — обычный путь ниже
+            }
+        }
         val c = client
         val name = c.url.substringAfter("//").substringBefore('/')
         if (System.currentTimeMillis() >= dohDownUntil) {
@@ -154,6 +169,16 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
 
     companion object {
         private const val CACHE_MS = 60_000L
+        const val RU_DOH = "doh"
+        const val RU_YANDEX = "yandex"
+        const val RU_SYSTEM = "system"
+        val YANDEX = listOf("77.88.8.8", "77.88.8.1")
+        /** .ru, .su, .рф (xn--p1ai) */
+        private val RU_TLD = listOf(".ru", ".su", ".xn--p1ai")
+        fun isRu(name: String): Boolean {
+            val n = name.trimEnd('.')
+            return RU_TLD.any { n.endsWith(it) || n == it.drop(1) }
+        }
 
         private fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
 

@@ -357,6 +357,8 @@ private fun DnsPage(st: HubService.State, on: Boolean, count: Int, hits: Int, s:
     var hosts by remember { mutableStateOf(s.hostsSource) }
     var provider by remember { mutableStateOf(s.dnsProvider) }
     var customUrl by remember { mutableStateOf(s.dnsCustomUrl) }
+    var auto by remember { mutableStateOf(s.hostsAuto) }
+    var ru by remember { mutableStateOf(s.ruDns) }
     var busy by remember { mutableStateOf(false) }
     var updated by remember(hosts) { mutableLongStateOf(HostsList.updatedAt(ctx, hosts)) }
     val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
@@ -378,8 +380,13 @@ private fun DnsPage(st: HubService.State, on: Boolean, count: Int, hits: Int, s:
         if (src != null) {
             Hint(
                 "Адреса ChatGPT, Gemini, Claude и других сервисов из списка ${src.title} (${src.note.lowercase()}). " +
-                    "Остальные сайты — через DNS ниже. Список обновляется раз в сутки."
+                    "Остальные сайты — через DNS ниже."
             )
+            ToggleRow(
+                "Обновлять раз в сутки",
+                if (auto) "Свежий список скачивается сам, пока RT Hub работает" else "Список обновляется только кнопкой",
+                auto
+            ) { auto = it; s.hostsAuto = it }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (updated > 0) "Скачан: ${fmt.format(Date(updated))}" else "Ещё не скачан",
@@ -401,6 +408,20 @@ private fun DnsPage(st: HubService.State, on: Boolean, count: Int, hits: Int, s:
                 }
             }
         } else Hint("Без списка адреса ИИ берутся у выбранного DNS-сервиса.")
+    }
+
+    Section("Российские сайты — .ru, .su, .рф") {
+        Text("У кого узнавать их адреса", color = C.muted, fontSize = 12.sp)
+        Options(listOf("doh" to "Через DoH", "yandex" to "Яндекс DNS", "system" to "DNS провайдера"), ru) {
+            ru = it; s.ruDns = it; a.changed()
+        }
+        Hint(
+            when (ru) {
+                "yandex" -> "Адреса сайтов в .ru, .su и .рф — у Яндекс DNS (77.88.8.8, 77.88.8.1): российские сайты открываются с ближайших серверов. Эти запросы идут без шифрования, остальные — через DoH."
+                "system" -> "Адреса сайтов в .ru, .su и .рф — у DNS оператора или Wi-Fi. Без шифрования, остальные — через DoH."
+                else -> "Все сайты, и российские тоже, — через выбранный ниже DoH."
+            }
+        )
     }
 
     Section(if (HostsList.byId(hosts) != null) "DNS для остальных сайтов" else "DNS-сервис") {
@@ -426,6 +447,8 @@ private fun DnsPage(st: HubService.State, on: Boolean, count: Int, hits: Int, s:
                 try {
                     val table = HostsList.load(ctx, id)
                     DnsCheck.run(url, table)
+                    AppLog.i("── Все hosts-списки (HTTPS) ──")
+                    DnsCheck.checkLists(ctx)
                 } finally { busy = false }
             }.start()
         }

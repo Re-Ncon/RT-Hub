@@ -108,7 +108,7 @@ class HubService : VpnService() {
                 AppLog.e("DNS: неверный адрес «$url»: ${e.message}"); null
             }
             if (client != null) {
-                val key = url + "|" + s.hostsSource
+                val key = url + "|" + s.hostsSource + "|" + s.ruDns
                 val cur = dns
                 if (cur == null) {
                     startDns(client); dnsKey = key
@@ -121,7 +121,9 @@ class HubService : VpnService() {
                     dnsKey = key
                     if (dns != null) AppLog.i("DNS: теперь ${dnsTitle(s)}")
                 }
+                dns?.ruMode = s.ruDns
                 dns?.let { attachHosts(it, s.hostsSource) }
+                scheduleHostsUpdate()
             }
         } else stopDns()
 
@@ -161,7 +163,7 @@ class HubService : VpnService() {
             AppLog.i("Hosts: ${HostsList.byId(id)?.title} — ${saved.size} доменов")
             Thread { saved.probe() }.start()
         }
-        if (saved == null || System.currentTimeMillis() - saved.updated > 24 * 3600_000L) {
+        if (saved == null || (Settings(this).hostsAuto && System.currentTimeMillis() - saved.updated > 24 * 3600_000L)) {
             Thread {
                 val fresh = try { HostsList.download(this, id).also { it.probe() } } catch (e: Exception) {
                     AppLog.w("Hosts: не удалось скачать список (${e.message})"); null
@@ -175,6 +177,30 @@ class HubService : VpnService() {
                 }
             }.start()
         }
+    }
+
+    /** Автообновление hosts-списка: раз в 3 часа смотрим, не старше ли он суток. */
+    private val hostsTick = object : Runnable {
+        override fun run() {
+            val d = dns ?: return
+            val s = Settings(this@HubService)
+            val id = s.hostsSource
+            if (s.hostsAuto && HostsList.byId(id) != null &&
+                System.currentTimeMillis() - HostsList.updatedAt(this@HubService, id) > 24 * 3600_000L
+            ) Thread {
+                try {
+                    val t = HostsList.download(this@HubService, id)
+                    t.probe()
+                    main.post { if (dns === d && Settings(this@HubService).hostsSource == id) d.hosts = t }
+                } catch (e: Exception) { AppLog.w("Hosts: автообновление не удалось (${e.message})") }
+            }.start()
+            main.postDelayed(this, 3 * 3600_000L)
+        }
+    }
+
+    private fun scheduleHostsUpdate() {
+        main.removeCallbacks(hostsTick)
+        main.postDelayed(hostsTick, 3 * 3600_000L)
     }
 
     private fun startDns(client: DohClient) {
@@ -313,6 +339,7 @@ class HubService : VpnService() {
     }
 
     private fun releaseAll() {
+        main.removeCallbacks(hostsTick)
         netCallback?.let {
             try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (_: Exception) {}
         }

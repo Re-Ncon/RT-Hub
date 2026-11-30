@@ -42,6 +42,31 @@ object HostsList {
 
     fun byId(id: String) = sources.firstOrNull { it.id == id }
 
+    /** HTTPS-запрос к домену через адрес ip (SNI = домен): что ответил сервер. ✅ — ответ HTTP получен. */
+    fun httpsCheck(ip: String, host: String): String {
+        val t0 = System.currentTimeMillis()
+        return try {
+            val raw = java.net.Socket()
+            raw.connect(java.net.InetSocketAddress(ip, 443), 4000)
+            raw.soTimeout = 6000
+            val ssl = (javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory)
+                .createSocket(raw, host, 443, true) as javax.net.ssl.SSLSocket
+            ssl.use {
+                it.startHandshake()
+                it.outputStream.write("GET / HTTP/1.1\r\nHost: $host\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n".toByteArray())
+                val line = it.inputStream.bufferedReader().readLine().orEmpty()
+                val code = line.split(' ').getOrNull(1) ?: "?"
+                "HTTP $code ✅ ${System.currentTimeMillis() - t0}мс"
+            }
+        } catch (e: javax.net.ssl.SSLException) {
+            "TLS ❌"
+        } catch (e: java.net.SocketTimeoutException) {
+            "таймаут ❌"
+        } catch (e: Exception) {
+            "❌ ${e.javaClass.simpleName}"
+        }
+    }
+
     /** Загруженная таблица: домен → IPv4-адреса. */
     class Table(val sourceId: String, val v4: Map<String, List<String>>, val updated: Long) {
         /** Серверы, которые не приняли соединение на 443 при последней проверке. */
@@ -55,18 +80,21 @@ object HostsList {
         }
         val size get() = v4.size
 
-        /** Проверить все серверы списка (их немного) и запомнить неработающие. */
+        /**
+         * Проверить все серверы списка (их немного) настоящим HTTPS-запросом к одному из их доменов
+         * и запомнить неработающие. Одного TCP мало: часть прокси принимает соединение, но TLS не идёт.
+         */
         fun probe() {
-            val ips = v4.values.flatten().toSet()
+            val sample = HashMap<String, String>()
+            for ((host, list) in v4) for (ip in list) if (ip !in sample || host == "gemini.google.com") sample[ip] = host
+            val ips = sample.keys
             val bad = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             val pool = java.util.concurrent.Executors.newFixedThreadPool(16)
-            for (ip in ips) pool.execute {
-                try {
-                    java.net.Socket().use { it.connect(java.net.InetSocketAddress(ip, 443), 3000) }
-                } catch (_: Exception) { bad.add(ip) }
+            for ((ip, host) in sample) pool.execute {
+                if (!httpsCheck(ip, host).contains("✅")) bad.add(ip)
             }
             pool.shutdown()
-            pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS)
+            pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)
             dead = bad.toSet()
             AppLog.i("Hosts: рабочих серверов ${ips.size - bad.size} из ${ips.size}" +
                 if (bad.isNotEmpty()) " (не отвечают: ${bad.take(5).joinToString()})" else "")

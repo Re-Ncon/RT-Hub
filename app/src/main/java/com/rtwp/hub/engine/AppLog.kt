@@ -25,6 +25,8 @@ object AppLog {
     val lines: StateFlow<List<LogLine>> = _lines
 
     @Volatile var verbose = false
+    /** Писать в logcat каждый DNS-запрос (для отладки). */
+    @Volatile var traceDns = true
 
     fun d(msg: String) { if (verbose) add(Level.DEBUG, msg) else Log.d("RTWP", msg) }
     fun i(msg: String) = add(Level.INFO, msg)
