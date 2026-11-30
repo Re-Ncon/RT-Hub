@@ -21,6 +21,7 @@ import com.rtwp.hub.dns.DohClient
 import com.rtwp.hub.dns.HostsList
 import com.rtwp.hub.dpi.ByeDpi
 import com.rtwp.hub.dpi.DpiConfig
+import com.rtwp.hub.dpi.IpPicker
 import com.rtwp.hub.dpi.Tun2Socks
 import android.os.ParcelFileDescriptor
 import com.rtwp.hub.engine.AppLog
@@ -276,6 +277,9 @@ class HubService : VpnService() {
                 if (!hevStarted) throw IllegalStateException("tun2socks не запустился")
                 dpiRunning = true
                 startDpiStats()
+                IpPicker.hosts = DpiConfig.parseHosts(s.dpiHosts)
+                IpPicker.clear()
+                IpPicker.port = DpiConfig.PORT
                 AppLog.i("Обход DPI: запущен (${DpiConfig.byId(s.dpiPreset)?.title ?: "своя стратегия"}, сайтов: ${DpiConfig.parseHosts(s.dpiHosts).size})")
             } catch (e: Exception) {
                 AppLog.e("Обход DPI: ${e.message}")
@@ -339,6 +343,7 @@ class HubService : VpnService() {
     }
 
     private fun stopDpi() {
+        IpPicker.port = 0
         if (hevStarted) {
             try { Tun2Socks.TProxyStopService() } catch (_: Throwable) {}
             hevStarted = false

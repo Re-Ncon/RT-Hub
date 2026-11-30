@@ -31,7 +31,7 @@ class DnsTun(
     val forwarded = java.util.concurrent.atomic.AtomicLong()
     val returned = java.util.concurrent.atomic.AtomicLong()
     /** Не пускать QUIC (UDP:443): приложения переходят на TCP, где работает обход DPI. */
-    @Volatile var blockQuic = true
+    @Volatile var blockQuic = false
     val quicDropped = AtomicInteger()
 
     private fun isQuic(b: ByteArray, n: Int): Boolean {
@@ -186,8 +186,12 @@ class DnsTun(
             }
         }
         if (!running || resp == null) return
+        // Обход DPI: для сайтов из списка отдаём только адреса, которые реально проходят
+        HostsList.question(query)?.let { (name, type) ->
+            if (type == 1 && com.rtwp.hub.dpi.IpPicker.wants(name)) resp = com.rtwp.hub.dpi.IpPicker.filter(name, query, resp!!)
+        }
         answered.incrementAndGet()
-        write(buildReply(req, ihl, resp))
+        write(buildReply(req, ihl, resp!!))
     }
 
     /** DNS самой сети (Wi-Fi / мобильной) — последний запасной путь, чтобы не пропал интернет. */

@@ -487,7 +487,7 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
         )
         Hint("Остальные сайты идут как обычно, без приёмов обхода: на Tele2 лишние приёмы «замораживают» соединения. Telegram и DNS-модуль продолжают работать.")
         var quic by remember { mutableStateOf(s.dpiBlockQuic) }
-        ToggleRow("Блокировать QUIC", "YouTube и браузеры качают по UDP (QUIC), его режут. Без QUIC они переходят на TCP, где работает обход", quic) {
+        ToggleRow("Блокировать QUIC", "Обычно выключено: на Tele2 приложение YouTube работает как раз по QUIC (по TCP его режут). Включай, только если на твоём операторе режут QUIC", quic) {
             quic = it; s.dpiBlockQuic = it; a.changed()
         }
     }
@@ -496,7 +496,7 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
         val ts by DpiTester.state.collectAsState()
         val ctx = LocalContext.current
         LaunchedEffect(Unit) { DpiTester.loadSaved(ctx) }
-        var siteSet by remember { mutableStateOf("youtube") }
+        var siteSet by remember { mutableStateOf("app") }
         Hint("Как «Тест прокси» в ByeByeDPI: по очереди пробуем ${DpiTester.strategies(ctx).size} стратегий на тестовых сайтах и считаем, сколько открылось. Потом применяешь лучшую. Занимает несколько минут, обход на это время выключается.")
         Text("Что проверяем", color = C.muted, fontSize = 12.sp)
         Options(DpiTester.siteSets.map { it.id to it.title }, siteSet) { if (!ts.running) siteSet = it }

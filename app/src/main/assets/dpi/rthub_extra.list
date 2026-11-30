@@ -1,0 +1,37 @@
+# Дополнительные стратегии RT Hub (против блокировки по SNI, Tele2)
+-f-1 -t2 -r1+s -a1
+-d1 -f-1 -t2 -s1+sm -a1
+-n www.google.com -Qr -f-1 -t2 -r1+s -a1
+-f-1 -t3 -r1+s -a1
+-d1 -f-1 -t3 -s1+sm -a1
+-n www.google.com -Qr -f-1 -t3 -r1+s -a1
+-f-1 -t4 -r1+s -a1
+-d1 -f-1 -t4 -s1+sm -a1
+-n www.google.com -Qr -f-1 -t4 -r1+s -a1
+-f-1 -t5 -r1+s -a1
+-d1 -f-1 -t5 -s1+sm -a1
+-n www.google.com -Qr -f-1 -t5 -r1+s -a1
+-f-1 -t6 -r1+s -a1
+-d1 -f-1 -t6 -s1+sm -a1
+-n www.google.com -Qr -f-1 -t6 -r1+s -a1
+-f-1 -t7 -r1+s -a1
+-d1 -f-1 -t7 -s1+sm -a1
+-n www.google.com -Qr -f-1 -t7 -r1+s -a1
+-f-1 -t8 -r1+s -a1
+-d1 -f-1 -t8 -s1+sm -a1
+-n www.google.com -Qr -f-1 -t8 -r1+s -a1
+-f-1 -t10 -r1+s -a1
+-d1 -f-1 -t10 -s1+sm -a1
+-n www.google.com -Qr -f-1 -t10 -r1+s -a1
+-s1+sm -r1+sm -a1
+-d1+sm -r1+sm -a1
+-q1+sm -r1+sm -a1
+-o1+sm -r1+sm -o3+sm -a1
+-r1+s -r2+s -r3+s -r4+s -r5+s -a1
+-r1+sm -r2+sm -s1+sm -d2+sm -a1
+-q1+s -s3+s -r1+s -Mh -a1
+-d1 -d3+s -s6+s -r1+s -r5+sm -a1
+-f-1 -t5 -Qr -n www.google.com -s1+sm -r1+sm -a1
+-d1+s -f-1 -t6 -Qorig -r1+s -a1
+-s1 -o1 -r1+s -r10+s -m1 -a1
+-n www.google.com -Qr -f1+s -t4 -d2+s -r1+sm -a1

@@ -66,7 +66,7 @@ class Settings(ctx: Context) {
         set(v) = p.edit().putString("dpi_hosts", v).apply()
 
     var dpiBlockQuic: Boolean
-        get() = p.getBoolean("dpi_block_quic", true)
+        get() = p.getBoolean("dpi_block_quic", false)
         set(v) = p.edit().putBoolean("dpi_block_quic", v).apply()
 
     /** Отладка: tun напрямую в hev, без нашего DNS. */

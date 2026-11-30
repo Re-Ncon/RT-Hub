@@ -25,6 +25,7 @@ object DpiTester {
     data class SiteSet(val id: String, val title: String, val files: List<String>)
 
     val siteSets = listOf(
+        SiteSet("app", "Как ходят приложения", emptyList()),
         SiteSet("youtube", "YouTube", listOf("proxytest_youtube.sites", "proxytest_googlevideo.sites")),
         SiteSet("discord", "Discord", listOf("proxytest_discord.sites")),
         SiteSet("social", "Соцсети", listOf("proxytest_social.sites")),
@@ -50,10 +51,13 @@ object DpiTester {
     private const val TEST_PORT = 11081
     private const val TIMEOUT = 5000
 
+    /** 60 стратегий ByeByeDPI + свои (против блокировки по имени сайта), номера 61+. */
     fun strategies(ctx: Context): List<String> =
-        ctx.assets.open("dpi/proxytest_strategies.list").bufferedReader().use { it.readText() }
-            .replace("{sni}", "google.com")
-            .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        listOf("dpi/proxytest_strategies.list", "dpi/rthub_extra.list").flatMap { f ->
+            ctx.assets.open(f).bufferedReader().use { it.readText() }
+                .replace("{sni}", "google.com")
+                .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        }
 
     /**
      * Тестовые сайты ByeByeDPI + реальные серверы, к которым недавно ходили приложения на этом телефоне
@@ -65,12 +69,14 @@ object DpiTester {
         }.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
         val seen = synchronized(com.rtwp.hub.dns.DnsTun.recentHosts) { com.rtwp.hub.dns.DnsTun.recentHosts.toList() }
             .filter { h -> when (set.id) {
+                "app" -> true
                 "youtube" -> !h.contains("discord")
                 "discord" -> h.contains("discord")
                 "all" -> true
                 else -> false
             } }
-            .takeLast(12)
+            .takeLast(if (set.id == "app") 20 else 12)
+        if (set.id == "app" && seen.isEmpty()) AppLog.w("Подбор стратегии: приложения ещё никуда не ходили — открой YouTube/Discord и повтори")
         if (seen.isNotEmpty()) AppLog.i("Подбор стратегии: + ${seen.size} реальных серверов с телефона (${seen.take(3).joinToString()}…)")
         return (seen + base).distinct()
     }
@@ -210,12 +216,15 @@ object DpiTester {
      * Java шлёт маленький ClientHello, и DPI его пропускает там, где режет настоящий.
      * Ключи случайные, поэтому сервер ответит ServerHello или Alert — нам важно, что ответил вообще.
      */
-    private fun bigHello(host: String, ip: String): Boolean {
+    private fun bigHello(host: String, ip: String): Boolean = helloOk(host, ip, TEST_PORT, TIMEOUT)
+
+    /** Проходит ли ClientHello как у Chrome к ip через ByeDPI на порту port. */
+    fun helloOk(host: String, ip: String, port: Int, timeout: Int): Boolean {
         var s: Socket? = null
         return try {
-            s = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", TEST_PORT)))
-            s.soTimeout = TIMEOUT
-            s.connect(InetSocketAddress(ip, 443), TIMEOUT)
+            s = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
+            s.soTimeout = timeout
+            s.connect(InetSocketAddress(ip, 443), timeout)
             s.getOutputStream().write(chromeHello(host))
             val first = s.getInputStream().read()
             first == 0x16 || first == 0x15
