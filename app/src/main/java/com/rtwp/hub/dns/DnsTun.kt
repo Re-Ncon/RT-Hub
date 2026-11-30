@@ -1,0 +1,195 @@
+package com.rtwp.hub.dns
+
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import com.rtwp.hub.engine.AppLog
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/**
+ * Обработчик tun-интерфейса для DNS-модуля. В tun попадают только пакеты к нашему
+ * «DNS-серверу» (маршрут /32): берём UDP:53, отправляем запрос по DoH и пишем ответ
+ * обратно в tun от имени того же адреса.
+ */
+class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
+    @Volatile var client: DohClient = client
+    @Volatile private var running = true
+    private val out = FileOutputStream(pfd.fileDescriptor)
+    private val exec = Executors.newFixedThreadPool(8) { r -> Thread(r, "hub-dns").apply { isDaemon = true } }
+    private val cache = ConcurrentHashMap<String, Pair<ByteArray, Long>>()
+    private val fails = AtomicInteger()
+    val answered = AtomicInteger()
+
+    fun start() {
+        thread(name = "hub-tun", isDaemon = true) { loop() }
+    }
+
+    fun stop() {
+        running = false
+        exec.shutdownNow()
+        client.close()
+        try { pfd.close() } catch (_: Exception) {}
+    }
+
+    private fun loop() {
+        val input = FileInputStream(pfd.fileDescriptor)
+        val buf = ByteArray(32767)
+        val pfdPoll = StructPollfd().apply { fd = pfd.fileDescriptor; events = OsConstants.POLLIN.toShort() }
+        while (running) {
+            try {
+                // poll с таймаутом, чтобы поток завершался после stop()
+                if (Os.poll(arrayOf(pfdPoll), 500) <= 0) continue
+                val n = input.read(buf)
+                if (n <= 0) continue
+                handlePacket(buf.copyOf(n))
+            } catch (e: Exception) {
+                if (running) AppLog.e("DNS tun: ${e.message}")
+                break
+            }
+        }
+    }
+
+    private fun handlePacket(p: ByteArray) {
+        if (p.size < 28 || (p[0].toInt() shr 4) != 4) return
+        val ihl = (p[0].toInt() and 0x0F) * 4
+        if (p[9].toInt() != 17 || p.size < ihl + 8) return // только UDP
+        val dstPort = u16(p, ihl + 2)
+        if (dstPort != 53) return
+        val udpLen = u16(p, ihl + 4)
+        val end = minOf(p.size, ihl + udpLen)
+        if (end <= ihl + 8 + 12) return
+        val query = p.copyOfRange(ihl + 8, end)
+        if (exec is ThreadPoolExecutor && exec.queue.size > 200) return
+        try {
+            exec.execute { answer(p, ihl, query) }
+        } catch (_: Exception) {}
+    }
+
+    private fun answer(req: ByteArray, ihl: Int, query: ByteArray) {
+        val key = cacheKey(query)
+        val now = System.currentTimeMillis()
+        var resp: ByteArray? = cache[key]?.takeIf { it.second > now }?.first?.copyOf()?.also {
+            it[0] = query[0]; it[1] = query[1]
+        }
+        if (resp == null) {
+            resp = try {
+                resolve(query).also {
+                    if (fails.getAndSet(0) >= 3) AppLog.i("DNS: снова отвечает")
+                    if (it.size >= 12 && (it[3].toInt() and 0x0F) == 0) cache[key] = it.copyOf() to now + CACHE_MS
+                    if (cache.size > 2000) cache.clear()
+                }
+            } catch (e: Exception) {
+                val f = fails.incrementAndGet()
+                if (f == 1 || f == 3 || f % 50 == 0) AppLog.w("DNS не отвечает: ${e.message} (ошибок подряд: $f)")
+                servfail(query)
+            }
+        }
+        if (!running || resp == null) return
+        answered.incrementAndGet()
+        write(buildReply(req, ihl, resp))
+    }
+
+    /** DNS самой сети (Wi-Fi / мобильной) — последний запасной путь, чтобы не пропал интернет. */
+    @Volatile var systemDns: List<String> = emptyList()
+    @Volatile private var dohDownUntil = 0L
+    @Volatile private var mode = ""
+    private val dohFails = AtomicInteger()
+
+    /** Путь запроса: DoH сервиса → обычный DNS сервиса по IP → DNS сети. */
+    private fun resolve(q: ByteArray): ByteArray {
+        val c = client
+        val name = c.url.substringAfter("//").substringBefore('/')
+        if (System.currentTimeMillis() >= dohDownUntil) {
+            try {
+                return c.query(q).also { dohFails.set(0); setMode("DoH $name") }
+            } catch (e: Exception) {
+                if (dohFails.incrementAndGet() >= 3) {
+                    dohDownUntil = System.currentTimeMillis() + 60_000
+                    dohFails.set(0)
+                    AppLog.w("DoH $name не отвечает (${e.message}) — минуту пробую обычный DNS")
+                }
+            }
+        }
+        for (ip in DnsProviders.byUrl(c.url)?.plain.orEmpty()) {
+            try { return UdpDns.query(ip, q).also { setMode("обычный DNS $ip") } } catch (_: Exception) {}
+        }
+        for (ip in systemDns) {
+            try { return UdpDns.query(ip, q).also { setMode("DNS сети $ip (сервис недоступен!)") } } catch (_: Exception) {}
+        }
+        throw java.io.IOException("ни один путь не ответил")
+    }
+
+    private fun setMode(m: String) {
+        if (mode != m) { mode = m; AppLog.i("DNS: работает через $m") }
+    }
+
+    private fun write(pkt: ByteArray) {
+        synchronized(out) {
+            try { out.write(pkt) } catch (e: Exception) { if (running) AppLog.d("tun write: ${e.message}") }
+        }
+    }
+
+    companion object {
+        private const val CACHE_MS = 60_000L
+
+        private fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
+
+        /** Ключ кэша — запрос без ID (первые 2 байта). */
+        private fun cacheKey(q: ByteArray): String =
+            android.util.Base64.encodeToString(q, 2, q.size - 2, android.util.Base64.NO_WRAP)
+
+        /** Ответ SERVFAIL на тот же вопрос. */
+        fun servfail(q: ByteArray): ByteArray {
+            val r = q.copyOf()
+            r[2] = (0x80 or (q[2].toInt() and 0x79)).toByte() // QR=1, тот же opcode и RD
+            r[3] = 0x82.toByte() // RA=1, RCODE=2
+            // ANCOUNT/NSCOUNT/ARCOUNT = 0, оставляем только вопрос
+            for (i in 6 until 12) r[i] = 0
+            val qEnd = questionEnd(q)
+            return if (qEnd in 12..r.size) r.copyOf(qEnd) else r.copyOf(12)
+        }
+
+        private fun questionEnd(q: ByteArray): Int {
+            var o = 12
+            while (o < q.size) {
+                val l = q[o].toInt() and 0xFF
+                if (l == 0) return o + 1 + 4
+                if (l and 0xC0 != 0) return o + 2 + 4
+                o += l + 1
+            }
+            return -1
+        }
+
+        /** IPv4+UDP пакет-ответ: адреса и порты меняем местами. */
+        fun buildReply(req: ByteArray, ihl: Int, dns: ByteArray): ByteArray {
+            val total = 20 + 8 + dns.size
+            val p = ByteArray(total)
+            p[0] = 0x45
+            p[2] = (total shr 8).toByte(); p[3] = total.toByte()
+            p[6] = 0x40 // DF
+            p[8] = 64 // TTL
+            p[9] = 17
+            System.arraycopy(req, 16, p, 12, 4) // src = бывший dst
+            System.arraycopy(req, 12, p, 16, 4) // dst = бывший src
+            var sum = 0
+            for (i in 0 until 20 step 2) sum += u16(p, i)
+            while (sum shr 16 != 0) sum = (sum and 0xFFFF) + (sum shr 16)
+            val cs = sum.inv() and 0xFFFF
+            p[10] = (cs shr 8).toByte(); p[11] = cs.toByte()
+            // UDP: порты местами, контрольная сумма 0 (для IPv4 допустимо)
+            p[20] = req[ihl + 2]; p[21] = req[ihl + 3]
+            p[22] = req[ihl]; p[23] = req[ihl + 1]
+            val ul = 8 + dns.size
+            p[24] = (ul shr 8).toByte(); p[25] = ul.toByte()
+            System.arraycopy(dns, 0, p, 28, dns.size)
+            return p
+        }
+    }
+}
