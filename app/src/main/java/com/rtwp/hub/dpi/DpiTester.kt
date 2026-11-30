@@ -55,9 +55,25 @@ object DpiTester {
             .replace("{sni}", "google.com")
             .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
 
-    private fun sites(ctx: Context, set: SiteSet): List<String> = set.files.flatMap { f ->
-        ctx.assets.open("dpi/$f").bufferedReader().use { it.readText() }.lines()
-    }.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.distinct()
+    /**
+     * Тестовые сайты ByeByeDPI + реальные серверы, к которым недавно ходили приложения на этом телефоне
+     * (например, локальный кэш YouTube у оператора: rr8---sn-….googlevideo.com) — их DPI режет иначе.
+     */
+    private fun sites(ctx: Context, set: SiteSet): List<String> {
+        val base = set.files.flatMap { f ->
+            ctx.assets.open("dpi/$f").bufferedReader().use { it.readText() }.lines()
+        }.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        val seen = synchronized(com.rtwp.hub.dns.DnsTun.recentHosts) { com.rtwp.hub.dns.DnsTun.recentHosts.toList() }
+            .filter { h -> when (set.id) {
+                "youtube" -> !h.contains("discord")
+                "discord" -> h.contains("discord")
+                "all" -> true
+                else -> false
+            } }
+            .takeLast(12)
+        if (seen.isNotEmpty()) AppLog.i("Подбор стратегии: + ${seen.size} реальных серверов с телефона (${seen.take(3).joinToString()}…)")
+        return (seen + base).distinct()
+    }
 
     fun stop() { cancel = true }
 
@@ -186,8 +202,65 @@ object DpiTester {
         return false
     }
 
+    /** Сайт открывается: и «большой» ClientHello как у Chrome проходит, и обычный запрос приходит целиком. */
+    private fun check(host: String, ip: String): Boolean = bigHello(host, ip) && fullGet(host, ip)
+
+    /**
+     * ClientHello как у Chrome/YouTube (TLS 1.3, X25519MLKEM768, ~1.8 КБ — две TCP-части).
+     * Java шлёт маленький ClientHello, и DPI его пропускает там, где режет настоящий.
+     * Ключи случайные, поэтому сервер ответит ServerHello или Alert — нам важно, что ответил вообще.
+     */
+    private fun bigHello(host: String, ip: String): Boolean {
+        var s: Socket? = null
+        return try {
+            s = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", TEST_PORT)))
+            s.soTimeout = TIMEOUT
+            s.connect(InetSocketAddress(ip, 443), TIMEOUT)
+            s.getOutputStream().write(chromeHello(host))
+            val first = s.getInputStream().read()
+            first == 0x16 || first == 0x15
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { s?.close() } catch (_: Exception) {}
+        }
+    }
+
+    private val rnd = java.security.SecureRandom()
+
+    private fun chromeHello(host: String): ByteArray {
+        fun u16(v: Int) = byteArrayOf((v shr 8).toByte(), v.toByte())
+        fun ext(type: Int, body: ByteArray) = u16(type) + u16(body.size) + body
+        fun rand(n: Int) = ByteArray(n).also { rnd.nextBytes(it) }
+        val name = host.toByteArray()
+        val sni = ext(0x0000, u16(name.size + 3) + byteArrayOf(0) + u16(name.size) + name)
+        val groups = intArrayOf(0x11ec, 0x001d, 0x0017, 0x0018)
+        val supportedGroups = ext(0x000a, u16(groups.size * 2) + groups.fold(ByteArray(0)) { a, g -> a + u16(g) })
+        val ksMlkem = u16(0x11ec) + u16(1216) + rand(1216)
+        val ksX = u16(0x001d) + u16(32) + rand(32)
+        val keyShare = ext(0x0033, u16(ksMlkem.size + ksX.size) + ksMlkem + ksX)
+        val versions = ext(0x002b, byteArrayOf(4) + u16(0x0304) + u16(0x0303))
+        val sigs = intArrayOf(0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601)
+        val sigAlgs = ext(0x000d, u16(sigs.size * 2) + sigs.fold(ByteArray(0)) { a, g -> a + u16(g) })
+        val alpnList = byteArrayOf(2) + "h2".toByteArray() + byteArrayOf(8) + "http/1.1".toByteArray()
+        val alpn = ext(0x0010, u16(alpnList.size) + alpnList)
+        val ecPoint = ext(0x000b, byteArrayOf(1, 0))
+        val pskModes = ext(0x002d, byteArrayOf(1, 1))
+        val ems = ext(0x0017, ByteArray(0))
+        val reneg = ext(0xff01, byteArrayOf(0))
+        val sct = ext(0x0012, ByteArray(0))
+        val status = ext(0x0005, byteArrayOf(1, 0, 0, 0, 0))
+        val exts = sni + ems + reneg + supportedGroups + ecPoint + sct + status + sigAlgs + alpn + pskModes + versions + keyShare
+        val ciphers = intArrayOf(0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035)
+        val body = u16(0x0303) + rand(32) + byteArrayOf(32) + rand(32) +
+            u16(ciphers.size * 2) + ciphers.fold(ByteArray(0)) { a, c -> a + u16(c) } +
+            byteArrayOf(1, 0) + u16(exts.size) + exts
+        val hs = byteArrayOf(1, 0, (body.size shr 8).toByte(), body.size.toByte()) + body
+        return byteArrayOf(0x16, 3, 1) + u16(hs.size) + hs
+    }
+
     /** HTTPS GET / через ByeDPI; успех — если ответ пришёл целиком (или до 1 МБ без длины). */
-    private fun check(host: String, ip: String): Boolean {
+    private fun fullGet(host: String, ip: String): Boolean {
         var raw: Socket? = null
         return try {
             raw = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", TEST_PORT)))

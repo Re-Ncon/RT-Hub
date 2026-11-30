@@ -72,11 +72,16 @@ object HostsList {
         /** Серверы, которые не приняли соединение на 443 при последней проверке. */
         @Volatile var dead: Set<String> = emptySet()
 
-        /** Адреса для домена: сначала рабочие; если рабочих нет — все. */
+        @Volatile var probed = false
+
+        /**
+         * Адреса для домена — только рабочие серверы. Если все серверы этого домена не отвечают
+         * (после проверки), домен идёт через обычный DNS: мёртвый прокси хуже, чем настоящий адрес.
+         */
         fun lookup(name: String): List<String>? {
             val all = v4[name.lowercase().trimEnd('.')] ?: return null
             val alive = all.filter { it !in dead }
-            return alive.ifEmpty { all }
+            return if (alive.isNotEmpty()) alive else if (probed) null else all
         }
         val size get() = v4.size
 
@@ -96,6 +101,7 @@ object HostsList {
             pool.shutdown()
             pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)
             dead = bad.toSet()
+            probed = true
             AppLog.i("Hosts: рабочих серверов ${ips.size - bad.size} из ${ips.size}" +
                 if (bad.isNotEmpty()) " (не отвечают: ${bad.take(5).joinToString()})" else "")
         }

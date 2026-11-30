@@ -550,6 +550,10 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
     }
 
     Section("Отладка") {
+        var trace by remember { mutableStateOf(AppLog.traceDns) }
+        ToggleRow("Писать DNS-запросы в logcat", "Какие домены спрашивают приложения (для разбора проблем)", trace) {
+            trace = it; AppLog.traceDns = it
+        }
         var direct by remember { mutableStateOf(s.dpiDirect) }
         ToggleRow("Туннель без перехвата DNS", "tun целиком в hev-socks5-tunnel, DNS 1.1.1.1. Только для проверки", direct) {
             direct = it; s.dpiDirect = it; a.changed()

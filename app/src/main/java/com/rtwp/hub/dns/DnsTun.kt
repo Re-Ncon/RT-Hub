@@ -39,6 +39,32 @@ class DnsTun(
         val ihl = (b[0].toInt() and 0x0F) * 4
         return n >= ihl + 4 && u16(b, ihl + 2) == 443
     }
+    /** ICMP «Destination unreachable / port unreachable» на IPv4-пакет (заголовок IP + 8 байт исходного). */
+    private fun icmpUnreachable(b: ByteArray, n: Int): ByteArray {
+        val ihl = (b[0].toInt() and 0x0F) * 4
+        val quoted = minOf(n, ihl + 8)
+        val total = 20 + 8 + quoted
+        val p = ByteArray(total)
+        p[0] = 0x45
+        p[2] = (total shr 8).toByte(); p[3] = total.toByte()
+        p[8] = 64
+        p[9] = 1 // ICMP
+        System.arraycopy(b, 16, p, 12, 4) // от имени адресата
+        System.arraycopy(b, 12, p, 16, 4) // приложению
+        p[20] = 3; p[21] = 3 // type 3 code 3
+        System.arraycopy(b, 0, p, 28, quoted)
+        fun sum(from: Int, to: Int): Int {
+            var s = 0
+            var i = from
+            while (i < to) { s += ((p[i].toInt() and 0xFF) shl 8) or (if (i + 1 < to) p[i + 1].toInt() and 0xFF else 0); i += 2 }
+            while (s shr 16 != 0) s = (s and 0xFFFF) + (s shr 16)
+            return s.inv() and 0xFFFF
+        }
+        val ipcs = sum(0, 20); p[10] = (ipcs shr 8).toByte(); p[11] = ipcs.toByte()
+        val ics = sum(20, total); p[22] = (ics shr 8).toByte(); p[23] = ics.toByte()
+        return p
+    }
+
     private val exec = Executors.newFixedThreadPool(8) { r -> Thread(r, "hub-dns").apply { isDaemon = true } }
     private val cache = ConcurrentHashMap<String, Pair<ByteArray, Long>>()
     private val fails = AtomicInteger()
@@ -87,7 +113,13 @@ class DnsTun(
                 val n = input.read(buf)
                 if (n <= 0) continue
                 if (!handleDns(buf, n) && fwdOut != null) {
-                    if (blockQuic && isQuic(buf, n)) { quicDropped.incrementAndGet(); continue }
+                    if (blockQuic && isQuic(buf, n)) {
+                        // не молча: «порт недоступен» — приложение сразу уходит на TCP, а не ждёт QUIC
+                        quicDropped.incrementAndGet()
+                        val icmp = icmpUnreachable(buf, n)
+                        synchronized(out) { out.write(icmp) }
+                        continue
+                    }
                     fwdOut.write(buf, 0, n)
                     forwarded.addAndGet(n.toLong())
                 }
@@ -134,6 +166,7 @@ class DnsTun(
             }
         }
         if (AppLog.traceDns) HostsList.question(query)?.let { AppLog.d("q ${it.first} t${it.second} → DNS") }
+        HostsList.question(query)?.first?.let { rememberHost(it) }
         val key = cacheKey(query)
         val now = System.currentTimeMillis()
         var resp: ByteArray? = cache[key]?.takeIf { it.second > now }?.first?.copyOf()?.also {
@@ -214,6 +247,18 @@ class DnsTun(
 
     companion object {
         private const val CACHE_MS = 60_000L
+
+        /** Недавние имена серверов YouTube/Discord, которые спрашивали приложения — для подбора стратегии. */
+        val recentHosts: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet())
+        private val INTERESTING = listOf("googlevideo.com", "youtube.com", "youtubei.googleapis.com", "ytimg.com", "ggpht.com", "discord")
+        fun rememberHost(name: String) {
+            val n = name.lowercase().trimEnd('.')
+            if (INTERESTING.none { n.endsWith(it) || n.contains(it) }) return
+            synchronized(recentHosts) {
+                recentHosts.remove(n); recentHosts.add(n)
+                while (recentHosts.size > 40) recentHosts.remove(recentHosts.first())
+            }
+        }
         /** Адрес нашего «DNS-сервера» в tun (HubService.TUN_DNS). */
         private val DNS_IP = byteArrayOf(10, 111, 222.toByte(), 2)
         const val RU_DOH = "doh"
