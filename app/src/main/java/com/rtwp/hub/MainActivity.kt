@@ -13,61 +13,70 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -77,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rtwp.hub.dns.DnsCheck
 import com.rtwp.hub.dns.DnsProviders
+import com.rtwp.hub.dns.HostsList
 import com.rtwp.hub.engine.AppLog
 import com.rtwp.hub.engine.Diagnostics
 import com.rtwp.hub.engine.Level
@@ -84,6 +94,9 @@ import com.rtwp.hub.engine.ProxyEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,389 +107,556 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        setContent { HubTheme { Screen() } }
+        setContent { HubTheme { App() } }
     }
 }
 
-private val Brand = Color(0xFF0A4280)
-private val BrandLight = Color(0xFF7FB2F0)
-private val Green = Color(0xFF34C759)
+// ---------------- Оформление (в духе Zapret Manager) ----------------
 
-@Composable
-fun HubTheme(content: @Composable () -> Unit) {
-    val scheme = if (isSystemInDarkTheme()) darkColorScheme(primary = BrandLight, primaryContainer = Color(0xFF123A66))
-    else lightColorScheme(primary = Brand, primaryContainer = Color(0xFFD6E6FA))
-    MaterialTheme(colorScheme = scheme, content = content)
+private object C {
+    val bg = Color(0xFF0E0E10)
+    val card = Color(0xFF17171A)
+    val card2 = Color(0xFF1F1F24)
+    val border = Color(0xFF2A2A30)
+    val text = Color(0xFFECECEF)
+    val muted = Color(0xFF9A9AA3)
+    val accent = Color(0xFFF5A623)
+    val onAccent = Color(0xFF1A1200)
+    val green = Color(0xFF3DDC84)
+    val red = Color(0xFFFF5F57)
+    val warn = Color(0xFFE0A000)
 }
 
 @Composable
-fun Screen() {
+fun HubTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = C.accent, onPrimary = C.onAccent, background = C.bg, surface = C.card,
+            onSurface = C.text, onBackground = C.text, surfaceVariant = C.card2, onSurfaceVariant = C.muted,
+            error = C.red, outline = C.border,
+        ),
+        content = content
+    )
+}
+
+private enum class Page { HOME, TELEGRAM, DNS, DPI, LOG, ABOUT }
+
+@Composable
+fun App() {
     val ctx = LocalContext.current
     val settings = remember { Settings(ctx) }
     val st by HubService.state.collectAsState()
-    val logs by AppLog.lines.collectAsState()
+    var page by remember { mutableStateOf(Page.HOME) }
+    BackHandler(enabled = page != Page.HOME) { page = Page.HOME }
 
     var tgOn by remember { mutableStateOf(settings.tgEnabled) }
     var dnsOn by remember { mutableStateOf(settings.dnsEnabled) }
-    var provider by remember { mutableStateOf(settings.dnsProvider) }
-    var customUrl by remember { mutableStateOf(settings.dnsCustomUrl) }
-    var port by remember { mutableStateOf(settings.port.toString()) }
-    var useCf by remember { mutableStateOf(settings.useCloudflare) }
-    var useDoh by remember { mutableStateOf(settings.useDoh) }
-    var cfDomain by remember { mutableStateOf(settings.customCfDomain) }
-    var secret by remember { mutableStateOf(settings.secret) }
-    var errorsOnly by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
     var activeConns by remember { mutableIntStateOf(0) }
     var dnsCount by remember { mutableIntStateOf(0) }
-
+    var hostsHits by remember { mutableIntStateOf(0) }
     LaunchedEffect(st.running) {
         while (st.running) {
             activeConns = ProxyEngine.activeConnections()
             dnsCount = HubService.dnsAnswered()
+            hostsHits = HubService.hostsHits()
             delay(1000)
         }
     }
 
-    var update by remember { mutableStateOf<Release?>(null) }
-    var updateStatus by remember { mutableStateOf("") }
-    var checkTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(checkTick) {
-        updateStatus = "Проверяю…"
-        val res = withContext(Dispatchers.IO) { runCatching { Updater.check() } }
-        update = res.getOrNull()
-        updateStatus = when {
-            res.isFailure -> "Не удалось проверить обновления"
-            update == null -> "Последняя версия"
-            else -> ""
-        }
-    }
-
-    // Разрешение на VPN нужно только модулям с tun (DNS)
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) HubService.apply(ctx)
         else Toast.makeText(ctx, "Без разрешения на VPN модуль DNS не работает", Toast.LENGTH_LONG).show()
     }
-
-    fun startOrApply() {
-        if (settings.dnsEnabled) {
-            val i = VpnService.prepare(ctx)
-            if (i != null) { vpnLauncher.launch(i); return }
-        }
-        HubService.apply(ctx)
-    }
-
-    /** Настройка поменялась: если сервис работает — применяем сразу. */
-    fun changed() { if (st.running) startOrApply() }
-
-    fun open(url: String) {
-        try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {
-            Toast.makeText(ctx, "Нет браузера", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun applyInTelegram() {
-        try {
-            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(settings.tgLink())))
-        } catch (e: ActivityNotFoundException) {
-            try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(settings.httpsLink()))) } catch (_: Exception) {
-                Toast.makeText(ctx, "Telegram не найден", Toast.LENGTH_SHORT).show()
+    val actions = remember {
+        object : Actions {
+            override fun startOrApply() {
+                if (settings.dnsEnabled) {
+                    VpnService.prepare(ctx)?.let { vpnLauncher.launch(it); return }
+                }
+                HubService.apply(ctx)
+            }
+            override fun changed() { if (HubService.state.value.running) startOrApply() }
+            override fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
+            override fun open(url: String) {
+                try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { toast("Нет браузера") }
+            }
+            override fun copy(text: String, what: String) {
+                ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(what, text))
+                toast("$what скопирован")
             }
         }
     }
 
-    fun copy(text: String, what: String) {
-        ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(what, text))
-        Toast.makeText(ctx, "$what скопирован", Toast.LENGTH_SHORT).show()
-    }
-
-    fun background(task: () -> Unit) {
-        if (busy) return
-        busy = true
-        Thread { try { task() } finally { busy = false } }.start()
-    }
-
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(
-            Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // --- Заголовок ---
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
-                    Image(painterResource(R.mipmap.ic_launcher_fg), null, Modifier.requiredSize(64.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text("RT Hub", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp)
-                        )
-                    }
-                    Text(
-                        "Telegram, DNS и обход блокировок в одном месте",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            update?.let { u ->
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Доступна версия ${u.version}", fontWeight = FontWeight.SemiBold)
-                        if (u.notes.isNotBlank()) Text(u.notes.take(400), style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { open(u.apkUrl ?: u.pageUrl) }) { Text("Скачать APK") }
-                    }
-                }
-            }
-
-            // --- Статус ---
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(12.dp).background(if (st.running) Green else Color(0xFF8E8E93), CircleShape))
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(if (st.running) "Работает" else "Остановлено", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                            Text(
-                                if (st.running) listOfNotNull(
-                                    "Telegram".takeIf { st.telegram },
-                                    "DNS: ${st.dnsName}".takeIf { st.dns },
-                                ).joinToString(" · ")
-                                else "Включи нужные модули и нажми «Запустить»",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = {
-                            if (st.running) HubService.stop(ctx)
-                            else if (!tgOn && !dnsOn) Toast.makeText(ctx, "Включи хотя бы один модуль", Toast.LENGTH_SHORT).show()
-                            else startOrApply()
-                        },
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        colors = if (st.running) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                        else ButtonDefaults.buttonColors()
-                    ) { Text(if (st.running) "Остановить" else "Запустить", fontSize = 17.sp) }
-                }
-            }
-
-            // --- Модуль Telegram ---
-            ModuleCard(
-                title = "Telegram",
-                subtitle = "Прокси через WebSocket и Cloudflare (движок RTWP)",
-                checked = tgOn,
-                active = st.telegram,
-                status = if (st.telegram) "127.0.0.1:${settings.port} · соединений: $activeConns" else null,
-                onToggle = { tgOn = it; settings.tgEnabled = it; changed() },
-            ) {
-                OutlinedButton(
-                    onClick = { applyInTelegram() }, enabled = st.telegram,
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Применить в Telegram") }
-                Text(
-                    "Один раз добавь прокси в Telegram этой кнопкой — дальше он подключается сам, пока RT Hub работает.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+    Box(Modifier.fillMaxSize().background(C.bg)) {
+        Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            when (page) {
+                Page.HOME -> Home(
+                    st, tgOn, dnsOn, activeConns, dnsCount, settings, actions,
+                    onTg = { tgOn = it; settings.tgEnabled = it; actions.changed() },
+                    onDns = { dnsOn = it; settings.dnsEnabled = it; actions.changed() },
+                    go = { page = it },
                 )
-                SwitchRow("Защищённый DNS (DoH)", "Адреса серверов через 1.1.1.1 / 8.8.8.8 по HTTPS", useDoh) {
-                    useDoh = it; settings.useDoh = it
+                Page.TELEGRAM -> TelegramPage(st, tgOn, activeConns, settings, actions, { page = Page.HOME }) {
+                    tgOn = it; settings.tgEnabled = it; actions.changed()
                 }
-                SwitchRow("Обход через Cloudflare", "Если прямое подключение к Telegram заблокировано", useCf) {
-                    useCf = it; settings.useCloudflare = it; changed()
+                Page.DNS -> DnsPage(st, dnsOn, dnsCount, hostsHits, settings, actions, { page = Page.HOME }) {
+                    dnsOn = it; settings.dnsEnabled = it; actions.changed()
                 }
-                if (useCf) OutlinedTextField(
-                    value = cfDomain,
-                    onValueChange = { cfDomain = it.trim(); settings.customCfDomain = cfDomain },
-                    label = { Text("Свой CF-воркер: имя.workers.dev или домен") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { v ->
-                        port = v.filter(Char::isDigit).take(5)
-                        port.toIntOrNull()?.takeIf { it in 1024..65535 }?.let { settings.port = it }
-                    },
-                    label = { Text("Порт (1024–65535)") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Секрет", style = MaterialTheme.typography.labelMedium)
-                Text(secret, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { settings.regenerateSecret(); secret = settings.secret; changed() }) { Text("Новый секрет") }
-                    OutlinedButton(onClick = { copy(settings.httpsLink(), "Ссылка") }) { Text("Ссылка") }
-                }
-                if (st.running) TextButton(onClick = { startOrApply() }) { Text("Применить порт и CF-домен") }
-                OutlinedButton(
-                    onClick = { background { Diagnostics.run(settings.customCfDomain) } },
-                    enabled = !busy, modifier = Modifier.fillMaxWidth()
-                ) { Text(if (busy) "Идёт проверка…" else "Диагностика сети") }
+                Page.DPI -> DpiPage { page = Page.HOME }
+                Page.LOG -> LogPage(actions) { page = Page.HOME }
+                Page.ABOUT -> AboutPage(actions) { page = Page.HOME }
             }
-
-            // --- Модуль DNS ---
-            ModuleCard(
-                title = "DNS для ИИ",
-                subtitle = "ChatGPT, Gemini, Claude и др. через DNS-сервис (работает как VPN)",
-                checked = dnsOn,
-                active = st.dns,
-                status = if (st.dns) "${st.dnsName} · ответов: $dnsCount" else null,
-                onToggle = { dnsOn = it; settings.dnsEnabled = it; changed() },
-            ) {
-                DnsProviders.all.forEach { p ->
-                    RadioRow(p.title, p.note, provider == p.id) {
-                        provider = p.id; settings.dnsProvider = p.id; changed()
-                    }
-                }
-                RadioRow("Свой DoH-адрес", "https://сервер/dns-query", provider == DnsProviders.CUSTOM) {
-                    provider = DnsProviders.CUSTOM; settings.dnsProvider = DnsProviders.CUSTOM
-                }
-                if (provider == DnsProviders.CUSTOM) {
-                    OutlinedTextField(
-                        value = customUrl,
-                        onValueChange = { customUrl = it.trim(); settings.dnsCustomUrl = customUrl },
-                        label = { Text("https://…/dns-query") }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (st.running) TextButton(onClick = { changed() }) { Text("Применить адрес") }
-                }
-                OutlinedButton(
-                    onClick = { val url = settings.dnsUrl(); background { DnsCheck.run(url) } },
-                    enabled = !busy, modifier = Modifier.fillMaxWidth()
-                ) { Text(if (busy) "Идёт проверка…" else "Проверить выбранный DNS") }
-                Text(
-                    "Если в настройках телефона задан «Частный DNS» с именем сервера — он перекрывает этот модуль. " +
-                        "Поставь там «Автоматически» или «Выкл».",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // --- Модуль обхода DPI ---
-            ModuleCard(
-                title = "Обход DPI",
-                subtitle = "YouTube, Discord (движок ByeDPI) — скоро",
-                checked = false,
-                active = false,
-                status = null,
-                enabled = false,
-                onToggle = {},
-            ) {}
-
-            // --- Лог ---
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Лог", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        FilterChip(selected = errorsOnly, onClick = { errorsOnly = !errorsOnly }, label = { Text("Только ошибки") })
-                    }
-                    val shown = logs.filter { !errorsOnly || it.level >= Level.WARN }.takeLast(150)
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(min = 80.dp)
-                            .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small)
-                            .padding(8.dp)
-                    ) {
-                        if (shown.isEmpty()) Text("Пусто", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                        shown.asReversed().forEach { l ->
-                            Text(
-                                l.format(), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp,
-                                color = when (l.level) {
-                                    Level.ERROR -> MaterialTheme.colorScheme.error
-                                    Level.WARN -> Color(0xFFE0A000)
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { copy(logs.joinToString("\n") { it.format() }, "Лог") }) { Text("Копировать") }
-                        OutlinedButton(onClick = { AppLog.clear() }) { Text("Очистить") }
-                    }
-                }
-            }
-
-            // --- О проекте ---
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("О проекте", fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { open(Updater.REPO_URL) }) { Text("GitHub") }
-                        Button(onClick = { open(Updater.DONATE_URL) }) { Text("Поддержать") }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            updateStatus, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { checkTick++ }) { Text("Проверить обновления") }
-                    }
-                }
-            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
-/** Карточка модуля: переключатель, статус и раскрывающиеся настройки. */
+private interface Actions {
+    fun startOrApply()
+    fun changed()
+    fun toast(s: String)
+    fun open(url: String)
+    fun copy(text: String, what: String)
+}
+
+// ---------------- Главная ----------------
+
 @Composable
-private fun ModuleCard(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    active: Boolean,
-    status: String?,
-    onToggle: (Boolean) -> Unit,
-    enabled: Boolean = true,
-    content: @Composable ColumnScope.() -> Unit,
+private fun Home(
+    st: HubService.State, tgOn: Boolean, dnsOn: Boolean, conns: Int, dnsCount: Int,
+    settings: Settings, a: Actions, onTg: (Boolean) -> Unit, onDns: (Boolean) -> Unit, go: (Page) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(10.dp).background(
-                        when { active -> Green; checked -> Color(0xFFE0A000); else -> Color(0xFF8E8E93) }, CircleShape
-                    )
+    val ctx = LocalContext.current
+    var update by remember { mutableStateOf<Release?>(null) }
+    LaunchedEffect(Unit) { update = withContext(Dispatchers.IO) { runCatching { Updater.check() }.getOrNull() } }
+
+    // Заголовок
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+        Box(Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(Color.White), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.mipmap.ic_launcher_fg), null, Modifier.requiredSize(68.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Row {
+                Text("RT ", color = C.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("Hub", color = C.accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            }
+            Text("by Re-Ncon · v${BuildConfig.VERSION_NAME}", color = C.muted, fontSize = 13.sp)
+        }
+    }
+
+    update?.let { u ->
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.accent)
+                .clickable { a.open(u.apkUrl ?: u.pageUrl) }.padding(14.dp)
+        ) {
+            Column {
+                Text("Доступна версия ${u.version}", color = C.onAccent, fontWeight = FontWeight.Bold)
+                Text("Нажми, чтобы скачать APK", color = C.onAccent, fontSize = 12.sp)
+            }
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Section("Статус") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Dot(if (st.running) C.green else C.muted, 12.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(if (st.running) "Работает" else "Остановлено", color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Text(
+                    if (st.running) listOfNotNull(
+                        "Telegram".takeIf { st.telegram }, "DNS".takeIf { st.dns }
+                    ).joinToString(" · ") else "Включи модули и нажми «Запустить»",
+                    color = C.muted, fontSize = 13.sp
                 )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f).padding(end = 8.dp).clickable(enabled = enabled) { expanded = !expanded }) {
-                    Text(title, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (status != null) Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                Switch(checked = checked, onCheckedChange = onToggle, enabled = enabled)
             }
-            if (enabled) {
-                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть настройки" else "Настройки") }
-                if (expanded) {
-                    HorizontalDivider()
-                    content()
+        }
+        BigButton(if (st.running) "Остановить" else "Запустить", danger = st.running) {
+            if (st.running) HubService.stop(ctx) else if (!tgOn && !dnsOn) a.toast("Включи хотя бы один модуль") else a.startOrApply()
+        }
+    }
+
+    Group("Обход блокировок")
+    NavRow(Icons.Filled.Send, "Telegram", if (st.telegram) "127.0.0.1:${settings.port} · соединений: $conns" else "Прокси через WebSocket и Cloudflare",
+        active = st.telegram, checked = tgOn, onCheck = onTg) { go(Page.TELEGRAM) }
+    NavRow(Icons.Filled.Build, "Обход DPI", "YouTube, Discord — скоро", active = false, checked = null) { go(Page.DPI) }
+
+    Group("Сеть")
+    NavRow(Icons.Filled.LocationOn, "DNS и Hosts", if (st.dns) "${st.dnsName} · ответов: $dnsCount" else "Доступ к ИИ: ChatGPT, Gemini, Claude",
+        active = st.dns, checked = dnsOn, onCheck = onDns) { go(Page.DNS) }
+
+    Group("Сервис")
+    NavRow(Icons.Filled.List, "Лог", "Что происходит внутри", active = false, checked = null) { go(Page.LOG) }
+    NavRow(Icons.Filled.Info, "О проекте", "GitHub, обновления, поддержать", active = false, checked = null) { go(Page.ABOUT) }
+}
+
+// ---------------- Telegram ----------------
+
+@Composable
+private fun TelegramPage(st: HubService.State, on: Boolean, conns: Int, s: Settings, a: Actions, back: () -> Unit, onToggle: (Boolean) -> Unit) {
+    val ctx = LocalContext.current
+    var useCf by remember { mutableStateOf(s.useCloudflare) }
+    var useDoh by remember { mutableStateOf(s.useDoh) }
+    var cfDomain by remember { mutableStateOf(s.customCfDomain) }
+    var port by remember { mutableStateOf(s.port.toString()) }
+    var secret by remember { mutableStateOf(s.secret) }
+    var busy by remember { mutableStateOf(false) }
+
+    PageHeader("Telegram", "Прокси через WebSocket и Cloudflare (движок RTWP)", back)
+
+    Section("Модуль") {
+        ToggleRow("Включить", if (st.telegram) "127.0.0.1:${s.port} · соединений: $conns" else "Выключен", on, onToggle)
+        BigButton("Применить в Telegram", enabled = st.telegram) {
+            try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.tgLink()))) } catch (e: ActivityNotFoundException) {
+                try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.httpsLink()))) } catch (_: Exception) { a.toast("Telegram не найден") }
+            }
+        }
+        Hint("Один раз добавь прокси в Telegram этой кнопкой — дальше он подключается сам, пока RT Hub работает.")
+    }
+
+    Section("Подключение") {
+        ToggleRow("Защищённый DNS (DoH)", "Адреса серверов Telegram через 1.1.1.1 / 8.8.8.8 по HTTPS", useDoh) {
+            useDoh = it; s.useDoh = it
+        }
+        ToggleRow("Обход через Cloudflare", "Если прямое подключение к Telegram заблокировано", useCf) {
+            useCf = it; s.useCloudflare = it; a.changed()
+        }
+        if (useCf) Field(cfDomain, "Свой CF-воркер: имя.workers.dev или домен") { cfDomain = it.trim(); s.customCfDomain = cfDomain }
+    }
+
+    Section("Прокси") {
+        Field(port, "Порт (1024–65535)", number = true) { v ->
+            port = v.filter(Char::isDigit).take(5)
+            port.toIntOrNull()?.takeIf { it in 1024..65535 }?.let { s.port = it }
+        }
+        Text("Секрет", color = C.muted, fontSize = 12.sp)
+        Text(secret, color = C.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        FlowRow2 {
+            Chip("Новый секрет") { s.regenerateSecret(); secret = s.secret; a.changed() }
+            Chip("Копировать ссылку") { a.copy(s.httpsLink(), "Ссылка") }
+            if (st.running) Chip("Применить порт и домен") { a.startOrApply() }
+        }
+    }
+
+    Section("Диагностика") {
+        BigButton(if (busy) "Идёт проверка…" else "Диагностика сети", secondary = true, enabled = !busy) {
+            busy = true
+            Thread { try { Diagnostics.run(s.customCfDomain) } finally { busy = false } }.start()
+        }
+        Hint("Результат — в разделе «Лог».")
+    }
+}
+
+// ---------------- DNS и Hosts ----------------
+
+@Composable
+private fun DnsPage(st: HubService.State, on: Boolean, count: Int, hits: Int, s: Settings, a: Actions, back: () -> Unit, onToggle: (Boolean) -> Unit) {
+    val ctx = LocalContext.current
+    var hosts by remember { mutableStateOf(s.hostsSource) }
+    var provider by remember { mutableStateOf(s.dnsProvider) }
+    var customUrl by remember { mutableStateOf(s.dnsCustomUrl) }
+    var busy by remember { mutableStateOf(false) }
+    var updated by remember(hosts) { mutableLongStateOf(HostsList.updatedAt(ctx, hosts)) }
+    val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+
+    PageHeader("DNS и Hosts", "Доступ к ИИ-сервисам через подмену адресов", back)
+
+    Section("Модуль") {
+        ToggleRow(
+            "Включить", if (st.dns) "${st.dnsName} · ответов: $count · из списка: $hits" else "Работает как VPN, но через него идут только DNS-запросы",
+            on, onToggle
+        )
+    }
+
+    Section("Hosts-список для ИИ") {
+        Options(
+            listOf(HostsList.OFF to "Выключен") + HostsList.sources.map { it.id to it.title }, hosts
+        ) { hosts = it; s.hostsSource = it; a.changed() }
+        val src = HostsList.byId(hosts)
+        if (src != null) {
+            Hint(
+                "Адреса ChatGPT, Gemini, Claude и других сервисов из списка ${src.title} (${src.note.lowercase()}). " +
+                    "Остальные сайты — через DNS ниже. Список обновляется раз в сутки."
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (updated > 0) "Скачан: ${fmt.format(Date(updated))}" else "Ещё не скачан",
+                    color = C.muted, fontSize = 12.sp, modifier = Modifier.weight(1f)
+                )
+                Chip(if (busy) "Скачиваю…" else "Обновить сейчас") {
+                    if (busy) return@Chip
+                    busy = true
+                    Thread {
+                        try {
+                            val t = HostsList.download(ctx, hosts)
+                            t.probe()
+                            HubService.replaceHosts(t)
+                            updated = t.updated
+                        } catch (e: Exception) {
+                            AppLog.w("Hosts: ${e.message}")
+                        } finally { busy = false }
+                    }.start()
                 }
             }
+        } else Hint("Без списка адреса ИИ берутся у выбранного DNS-сервиса.")
+    }
+
+    Section(if (HostsList.byId(hosts) != null) "DNS для остальных сайтов" else "DNS-сервис") {
+        Options(DnsProviders.all.map { it.id to it.title } + (DnsProviders.CUSTOM to "Свой"), provider) {
+            provider = it; s.dnsProvider = it
+            if (it != DnsProviders.CUSTOM) a.changed()
+        }
+        val p = DnsProviders.byId(provider)
+        if (p != null) Hint(p.note + " · " + p.url.substringAfter("//").substringBefore('/'))
+        if (provider == DnsProviders.CUSTOM) {
+            Field(customUrl, "https://…/dns-query") { customUrl = it.trim(); s.dnsCustomUrl = customUrl }
+            Chip("Применить адрес") { a.changed() }
+        }
+        Hint("Запросы идут по DoH (зашифрованно). Если DoH не отвечает — обычный DNS сервиса, в крайнем случае DNS сети, чтобы интернет не пропал.")
+    }
+
+    Section("Проверка") {
+        BigButton(if (busy) "Идёт проверка…" else "Проверить ИИ-сервисы", secondary = true, enabled = !busy) {
+            busy = true
+            val url = s.dnsUrl()
+            val id = hosts
+            Thread {
+                try {
+                    val table = HostsList.load(ctx, id)
+                    DnsCheck.run(url, table)
+                } finally { busy = false }
+            }.start()
+        }
+        Hint("Пишет в «Лог», какие адреса получают ChatGPT, Gemini и Claude и отвечают ли серверы (✅ / ❌).")
+        Hint("Если в настройках телефона задан «Частный DNS» с именем сервера — он перекрывает этот модуль. Поставь там «Выкл» или «Автоматически».")
+    }
+}
+
+// ---------------- Остальные страницы ----------------
+
+@Composable
+private fun DpiPage(back: () -> Unit) {
+    PageHeader("Обход DPI", "YouTube, Discord и другие сайты, которые тормозят", back)
+    Section("Скоро") {
+        Text("Модуль на движке ByeDPI: замедленные сайты будут работать без VPN-сервера.", color = C.text)
+        Hint("Telegram-модуль и DNS при этом продолжат работать — всё внутри одного VPN.")
+    }
+}
+
+@Composable
+private fun LogPage(a: Actions, back: () -> Unit) {
+    val logs by AppLog.lines.collectAsState()
+    var errorsOnly by remember { mutableStateOf(false) }
+    PageHeader("Лог", "Последние события модулей", back)
+    Section("Фильтр") {
+        Options(listOf("all" to "Всё", "err" to "Только ошибки"), if (errorsOnly) "err" else "all") { errorsOnly = it == "err" }
+        FlowRow2 {
+            Chip("Копировать") { a.copy(logs.joinToString("\n") { it.format() }, "Лог") }
+            Chip("Очистить") { AppLog.clear() }
+        }
+    }
+    val shown = logs.filter { !errorsOnly || it.level >= Level.WARN }.takeLast(200)
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 120.dp).clip(RoundedCornerShape(14.dp)).background(C.card)
+            .border(1.dp, C.border, RoundedCornerShape(14.dp)).padding(12.dp)
+    ) {
+        if (shown.isEmpty()) Text("Пусто", color = C.muted, fontSize = 12.sp)
+        shown.asReversed().forEach { l ->
+            Text(
+                l.format(), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp,
+                color = when (l.level) { Level.ERROR -> C.red; Level.WARN -> C.warn; else -> C.muted }
+            )
         }
     }
 }
 
 @Composable
-private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun AboutPage(a: Actions, back: () -> Unit) {
+    var status by remember { mutableStateOf("") }
+    var tick by remember { mutableIntStateOf(0) }
+    var update by remember { mutableStateOf<Release?>(null) }
+    LaunchedEffect(tick) {
+        if (tick == 0) return@LaunchedEffect
+        status = "Проверяю…"
+        val r = withContext(Dispatchers.IO) { runCatching { Updater.check() } }
+        update = r.getOrNull()
+        status = when { r.isFailure -> "Не удалось проверить"; update == null -> "Последняя версия"; else -> "Есть версия ${update?.version}" }
+    }
+    PageHeader("О проекте", "RT Hub v${BuildConfig.VERSION_NAME} · GPLv3", back)
+    Section("Ссылки") {
+        FlowRow2 {
+            Chip("GitHub") { a.open(Updater.REPO_URL) }
+            Chip("Поддержать", accent = true) { a.open(Updater.DONATE_URL) }
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+    }
+    Section("Обновления") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(status.ifEmpty { "—" }, color = C.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Chip("Проверить") { tick++ }
+        }
+        update?.let { u -> BigButton("Скачать ${u.version}") { a.open(u.apkUrl ?: u.pageUrl) } }
+    }
+    Section("Движки") {
+        Hint("Telegram — RTWP (WebSocket + Cloudflare). Hosts-списки — GeoHide DNS и dns.malw.link (как в Zapret Manager).")
+    }
+}
+
+// ---------------- Компоненты ----------------
+
+@Composable
+private fun PageHeader(title: String, subtitle: String, back: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(C.card).border(1.dp, C.border, RoundedCornerShape(12.dp))
+                .clickable(onClick = back), contentAlignment = Alignment.Center
+        ) { Icon(Icons.Filled.ArrowBack, "Назад", tint = C.text) }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, color = C.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = C.muted, fontSize = 13.sp)
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+/** Карточка раздела с оранжевой чертой у заголовка. */
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(16.dp)).background(C.card)
+            .border(1.dp, C.border, RoundedCornerShape(16.dp)).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(3.dp).height(18.dp).background(C.accent, RoundedCornerShape(2.dp)))
+            Spacer(Modifier.width(10.dp))
+            Text(title, color = C.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
+        content()
     }
 }
 
 @Composable
-private fun RadioRow(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        RadioButton(selected = selected, onClick = onClick)
+private fun Group(title: String) {
+    Text(
+        title.uppercase(), color = C.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp,
+        modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 8.dp)
+    )
+}
+
+/** Строка меню как в боковой панели Zapret Manager: иконка, название, точка статуса. */
+@Composable
+private fun NavRow(icon: ImageVector, title: String, subtitle: String, active: Boolean, checked: Boolean?, onCheck: (Boolean) -> Unit = {}, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(C.card)
+            .border(1.dp, if (active) C.accent.copy(alpha = 0.35f) else C.border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(if (active) C.accent else C.card2),
+            contentAlignment = Alignment.Center
+        ) { Icon(icon, null, tint = if (active) C.onAccent else C.muted, modifier = Modifier.size(20.dp)) }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                if (active) { Spacer(Modifier.width(8.dp)); Dot(C.green, 8.dp) }
+            }
+            Text(subtitle, color = C.muted, fontSize = 12.sp, maxLines = 2)
+        }
+        if (checked != null) HubSwitch(checked, onCheck)
+        else Icon(Icons.Filled.KeyboardArrowRight, null, tint = C.muted)
+    }
+}
+
+@Composable
+private fun Dot(color: Color, size: androidx.compose.ui.unit.Dp) = Box(Modifier.size(size).background(color, CircleShape))
+
+@Composable
+private fun HubSwitch(checked: Boolean, onChange: (Boolean) -> Unit) = Switch(
+    checked = checked, onCheckedChange = onChange,
+    colors = SwitchDefaults.colors(
+        checkedThumbColor = Color.White, checkedTrackColor = C.accent, checkedBorderColor = C.accent,
+        uncheckedThumbColor = C.muted, uncheckedTrackColor = C.card2, uncheckedBorderColor = C.border,
+    )
+)
+
+@Composable
+private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        HubSwitch(checked, onChange)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = C.text, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = C.muted, fontSize = 12.sp)
         }
     }
+}
+
+@Composable
+private fun Hint(text: String) = Text(text, color = C.muted, fontSize = 12.sp, lineHeight = 16.sp)
+
+@Composable
+private fun BigButton(text: String, danger: Boolean = false, secondary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val bg = when { !enabled -> C.card2; danger -> C.red; secondary -> C.card2; else -> C.accent }
+    val fg = when { !enabled -> C.muted; danger -> Color.White; secondary -> C.text; else -> C.onAccent }
+    Box(
+        Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(12.dp)).background(bg)
+            .then(if (secondary) Modifier.border(1.dp, C.border, RoundedCornerShape(12.dp)) else Modifier)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+}
+
+@Composable
+private fun Chip(text: String, accent: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(10.dp)).background(if (accent) C.accent else C.card2)
+            .border(1.dp, if (accent) C.accent else C.border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp)
+    ) { Text(text, color = if (accent) C.onAccent else C.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+}
+
+/** Выбор одного варианта: «таблетки», выбранная — с оранжевой рамкой и галочкой. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Options(items: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items.forEach { (id, title) ->
+            val sel = id == selected
+            Box {
+                Box(
+                    Modifier.padding(top = 4.dp, end = 4.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (sel) C.accent.copy(alpha = 0.14f) else C.card2)
+                        .border(BorderStroke(if (sel) 2.dp else 1.dp, if (sel) C.accent else C.border), RoundedCornerShape(10.dp))
+                        .clickable { onSelect(id) }.padding(horizontal = 14.dp, vertical = 9.dp)
+                ) { Text(title, color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                if (sel) Box(
+                    Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-2).dp).size(18.dp).background(C.accent, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.Check, null, tint = C.onAccent, modifier = Modifier.size(12.dp)) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FlowRow2(content: @Composable () -> Unit) =
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+
+@Composable
+private fun Field(value: String, label: String, number: Boolean = false, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
+        keyboardOptions = if (number) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = C.accent, unfocusedBorderColor = C.border, focusedLabelColor = C.accent,
+            unfocusedLabelColor = C.muted, cursorColor = C.accent, focusedTextColor = C.text, unfocusedTextColor = C.text,
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
 }

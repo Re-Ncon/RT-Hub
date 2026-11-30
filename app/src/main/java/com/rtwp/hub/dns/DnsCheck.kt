@@ -8,18 +8,32 @@ import kotlin.random.Random
 object DnsCheck {
     private val hosts = listOf("chatgpt.com", "gemini.google.com", "claude.ai")
 
-    fun run(url: String) {
-        AppLog.i("── Проверка DNS: ${url.substringAfter("//").substringBefore('/')} ──")
+    fun run(url: String, table: HostsList.Table? = null) {
+        AppLog.i("── Проверка DNS: " + (table?.let { HostsList.byId(it.sourceId)?.title + " + " } ?: "") +
+            url.substringAfter("//").substringBefore('/') + " ──")
         val client = try { DohClient(url) } catch (e: Exception) {
             AppLog.e("Неверный адрес: ${e.message}"); return
         }
         try {
             for (h in hosts) {
+                val fromList = table?.lookup(h)
+                if (fromList != null) {
+                    val res = fromList.take(4).joinToString { ip -> "$ip " + if (tcpCheck(ip).endsWith("✅")) "✅" else "❌" }
+                    AppLog.i("$h → из списка: $res")
+                    continue
+                }
                 val t0 = System.currentTimeMillis()
                 try {
-                    val ips = parseA(client.query(query(h)))
+                    val ips = parseA(ask(client, query(h)))
                     val ms = System.currentTimeMillis() - t0
-                    AppLog.i("$h → ${if (ips.isEmpty()) "нет адресов" else ips.take(3).joinToString()} ($ms мс)")
+                    val verdict = when {
+                        ips.isEmpty() -> "нет адресов"
+                        ips.all { it == "0.0.0.0" } -> "0.0.0.0 — сервис отказывает ❌"
+                        h.endsWith("google.com") && ips.any { it.startsWith("142.25") || it.startsWith("172.217.") || it.startsWith("216.58.") } ->
+                            ips.take(2).joinToString() + " — настоящий Google, подмены нет ❌"
+                        else -> ips.take(3).joinToString() + " — " + tcpCheck(ips.first())
+                    }
+                    AppLog.i("$h → $verdict ($ms мс)")
                 } catch (e: Exception) {
                     AppLog.e("$h: ${e.message ?: e.javaClass.simpleName}")
                 }
@@ -27,6 +41,27 @@ object DnsCheck {
         } finally {
             client.close()
         }
+    }
+
+    /** DoH, а если не проходит — обычный DNS этого же сервиса (как в работе модуля). */
+    private fun ask(c: DohClient, q: ByteArray): ByteArray {
+        try { return c.query(q) } catch (e: Exception) {
+            val plain = DnsProviders.byUrl(c.url)?.plain.orEmpty()
+            if (plain.isEmpty()) throw e
+            AppLog.w("DoH не отвечает (${e.message}), спрашиваю обычный DNS")
+            for (ip in plain) try { return UdpDns.query(ip, q) } catch (_: Exception) {}
+            throw e
+        }
+    }
+
+    /** Принимает ли адрес соединения на 443 (наше приложение идёт мимо VPN). */
+    private fun tcpCheck(ip: String): String = try {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress(ip, 443), 4000) }
+        "сервер доступен ✅"
+    } catch (e: java.net.ConnectException) {
+        "сервер отказывает в соединении ❌"
+    } catch (e: Exception) {
+        "сервер не отвечает ❌"
     }
 
     fun query(name: String, type: Int = 1): ByteArray {

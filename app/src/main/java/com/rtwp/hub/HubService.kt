@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import com.rtwp.hub.dns.DnsProviders
 import com.rtwp.hub.dns.DnsTun
 import com.rtwp.hub.dns.DohClient
+import com.rtwp.hub.dns.HostsList
 import com.rtwp.hub.engine.AppLog
 import com.rtwp.hub.engine.Doh
 import com.rtwp.hub.engine.ProxyEngine
@@ -33,6 +34,8 @@ class HubService : VpnService() {
     private var engine: ProxyEngine? = null
     private var engineKey: String? = null
     private var dns: DnsTun? = null
+    private var dnsKey: String? = null
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -57,6 +60,10 @@ class HubService : VpnService() {
 
         @Volatile private var dnsRef: DnsTun? = null
         fun dnsAnswered(): Int = dnsRef?.answered?.get() ?: 0
+        fun hostsHits(): Int = dnsRef?.hostsHits?.get() ?: 0
+        fun hostsSize(): Int = dnsRef?.hosts?.size ?: 0
+        /** Свежескачанный список — сразу в работающий DNS (если выбран этот же). */
+        fun replaceHosts(t: HostsList.Table) { dnsRef?.let { if (it.hosts?.sourceId == t.sourceId) it.hosts = t } }
 
         /** Запустить или применить изменённые настройки модулей. */
         fun apply(ctx: Context) =
@@ -101,14 +108,20 @@ class HubService : VpnService() {
                 AppLog.e("DNS: неверный адрес «$url»: ${e.message}"); null
             }
             if (client != null) {
+                val key = url + "|" + s.hostsSource
                 val cur = dns
-                if (cur == null) startDns(client)
-                else if (cur.client.url != url) {
-                    val old = cur.client
-                    cur.client = client
-                    old.close()
-                    AppLog.i("DNS: переключился на ${dnsTitle(s)}")
+                if (cur == null) {
+                    startDns(client); dnsKey = key
+                } else if (dnsKey != key) {
+                    // Новый tun = новая сеть для Android: сбрасываются и наш кэш, и системный
+                    // кэш DNS, иначе приложения ещё долго получают старые ответы.
+                    dns = null
+                    startDns(client)
+                    cur.stop()
+                    dnsKey = key
+                    if (dns != null) AppLog.i("DNS: теперь ${dnsTitle(s)}")
                 }
+                dns?.let { attachHosts(it, s.hostsSource) }
             }
         } else stopDns()
 
@@ -129,8 +142,40 @@ class HubService : VpnService() {
         watchNetwork()
     }
 
-    private fun dnsTitle(s: Settings) =
-        DnsProviders.byId(s.dnsProvider)?.title ?: s.dnsUrl().substringAfter("//").substringBefore('/')
+    private fun dnsTitle(s: Settings): String {
+        val up = DnsProviders.byId(s.dnsProvider)?.title ?: s.dnsUrl().substringAfter("//").substringBefore('/')
+        val h = HostsList.byId(s.hostsSource)?.title
+        return if (h != null) "$h + $up" else up
+    }
+
+    /**
+     * Подключить hosts-список к DNS. Сохранённый берём сразу; если его нет или он старше суток —
+     * скачиваем в фоне. Если списка не было, после загрузки пересоздаём tun, чтобы сбросить кэш.
+     */
+    private fun attachHosts(t: DnsTun, id: String) {
+        if (HostsList.byId(id) == null) { t.hosts = null; return }
+        if (t.hosts?.sourceId == id) return
+        val saved = HostsList.load(this, id)
+        t.hosts = saved
+        if (saved != null) {
+            AppLog.i("Hosts: ${HostsList.byId(id)?.title} — ${saved.size} доменов")
+            Thread { saved.probe() }.start()
+        }
+        if (saved == null || System.currentTimeMillis() - saved.updated > 24 * 3600_000L) {
+            Thread {
+                val fresh = try { HostsList.download(this, id).also { it.probe() } } catch (e: Exception) {
+                    AppLog.w("Hosts: не удалось скачать список (${e.message})"); null
+                }
+                if (fresh != null) main.post {
+                    val d = dns
+                    if (d === t && Settings(this).hostsSource == id) {
+                        d.hosts = fresh
+                        if (saved == null) { dnsKey = null; syncModules() }
+                    }
+                }
+            }.start()
+        }
+    }
 
     private fun startDns(client: DohClient) {
         if (prepare(this) != null) {
@@ -178,6 +223,7 @@ class HubService : VpnService() {
             AppLog.i("DNS: остановлен")
         }
         dns = null
+        dnsKey = null
         dnsRef = null
     }
 
@@ -250,6 +296,7 @@ class HubService : VpnService() {
                     engine?.onNetworkChanged()
                     dns?.let { d ->
                         d.systemDns = systemDns()
+                        d.hosts?.let { h -> Thread { h.probe() }.start() }
                         val old = d.client
                         d.client = DohClient(old.url)
                         old.close()

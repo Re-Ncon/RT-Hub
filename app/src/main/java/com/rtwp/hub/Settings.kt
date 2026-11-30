@@ -2,6 +2,7 @@ package com.rtwp.hub
 
 import android.content.Context
 import com.rtwp.hub.dns.DnsProviders
+import com.rtwp.hub.dns.HostsList
 import com.rtwp.hub.engine.toHex
 import java.security.SecureRandom
 
@@ -45,6 +46,11 @@ class Settings(ctx: Context) {
     var dnsCustomUrl: String
         get() = p.getString("dns_custom", "") ?: ""
         set(v) = p.edit().putString("dns_custom", v).apply()
+
+    /** hosts-список для ИИ: id из HostsList или "off". */
+    var hostsSource: String
+        get() = p.getString("hosts", HostsList.DEFAULT) ?: HostsList.DEFAULT
+        set(v) = p.edit().putString("hosts", v).apply()
 
     /** DoH-адрес выбранного DNS-сервиса. */
     fun dnsUrl(): String =

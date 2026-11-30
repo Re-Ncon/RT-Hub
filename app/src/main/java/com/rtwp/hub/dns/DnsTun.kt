@@ -72,7 +72,21 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
         } catch (_: Exception) {}
     }
 
+    /** hosts-список: домены ИИ → адреса прокси. null — выключен. */
+    @Volatile var hosts: HostsList.Table? = null
+    val hostsHits = AtomicInteger()
+
     private fun answer(req: ByteArray, ihl: Int, query: ByteArray) {
+        hosts?.let { t ->
+            val qn = HostsList.question(query)
+            val ips = qn?.let { t.lookup(it.first) }
+            if (qn != null && ips != null) {
+                hostsHits.incrementAndGet()
+                answered.incrementAndGet()
+                if (running) write(buildReply(req, ihl, HostsList.answer(query, qn.second, ips)))
+                return
+            }
+        }
         val key = cacheKey(query)
         val now = System.currentTimeMillis()
         var resp: ByteArray? = cache[key]?.takeIf { it.second > now }?.first?.copyOf()?.also {
@@ -99,6 +113,7 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
     /** DNS самой сети (Wi-Fi / мобильной) — последний запасной путь, чтобы не пропал интернет. */
     @Volatile var systemDns: List<String> = emptyList()
     @Volatile private var dohDownUntil = 0L
+    @Volatile private var dohBackoff = 60_000L
     @Volatile private var mode = ""
     private val dohFails = AtomicInteger()
 
@@ -108,12 +123,13 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
         val name = c.url.substringAfter("//").substringBefore('/')
         if (System.currentTimeMillis() >= dohDownUntil) {
             try {
-                return c.query(q).also { dohFails.set(0); setMode("DoH $name") }
+                return c.query(q).also { dohFails.set(0); dohBackoff = 60_000L; setMode("DoH $name") }
             } catch (e: Exception) {
                 if (dohFails.incrementAndGet() >= 3) {
-                    dohDownUntil = System.currentTimeMillis() + 60_000
+                    dohDownUntil = System.currentTimeMillis() + dohBackoff
                     dohFails.set(0)
-                    AppLog.w("DoH $name не отвечает (${e.message}) — минуту пробую обычный DNS")
+                    AppLog.w("DoH $name не отвечает (${e.message}) — ${dohBackoff / 60_000} мин пробую обычный DNS")
+                    dohBackoff = minOf(dohBackoff * 2, 15 * 60_000L)
                 }
             }
         }
