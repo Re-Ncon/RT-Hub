@@ -3,6 +3,7 @@ package com.rtwp.hub
 import android.content.Context
 import com.rtwp.hub.dns.DnsProviders
 import com.rtwp.hub.dns.HostsList
+import com.rtwp.hub.dpi.DpiConfig
 import com.rtwp.hub.engine.toHex
 import java.security.SecureRandom
 
@@ -46,6 +47,35 @@ class Settings(ctx: Context) {
     var dnsCustomUrl: String
         get() = p.getString("dns_custom", "") ?: ""
         set(v) = p.edit().putString("dns_custom", v).apply()
+
+    // --- Модуль обхода DPI ---
+    var dpiEnabled: Boolean
+        get() = p.getBoolean("dpi_on", false)
+        set(v) = p.edit().putBoolean("dpi_on", v).apply()
+
+    var dpiPreset: String
+        get() = p.getString("dpi_preset", DpiConfig.DEFAULT) ?: DpiConfig.DEFAULT
+        set(v) = p.edit().putString("dpi_preset", v).apply()
+
+    var dpiCustom: String
+        get() = p.getString("dpi_custom", null) ?: DpiConfig.byId(DpiConfig.DEFAULT)!!.args
+        set(v) = p.edit().putString("dpi_custom", v).apply()
+
+    var dpiHosts: String
+        get() = p.getString("dpi_hosts", null) ?: DpiConfig.defaultHosts
+        set(v) = p.edit().putString("dpi_hosts", v).apply()
+
+    var dpiBlockQuic: Boolean
+        get() = p.getBoolean("dpi_block_quic", true)
+        set(v) = p.edit().putBoolean("dpi_block_quic", v).apply()
+
+    /** Отладка: tun напрямую в hev, без нашего DNS. */
+    var dpiDirect: Boolean
+        get() = p.getBoolean("dpi_direct", false)
+        set(v) = p.edit().putBoolean("dpi_direct", v).apply()
+
+    /** Параметры ByeDPI выбранной стратегии. */
+    fun dpiStrategy(): String = DpiConfig.byId(dpiPreset)?.args ?: dpiCustom
 
     /** hosts-список для ИИ: id из HostsList или "off". */
     var hostsSource: String

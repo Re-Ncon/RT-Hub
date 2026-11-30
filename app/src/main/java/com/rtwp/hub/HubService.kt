@@ -19,6 +19,10 @@ import com.rtwp.hub.dns.DnsProviders
 import com.rtwp.hub.dns.DnsTun
 import com.rtwp.hub.dns.DohClient
 import com.rtwp.hub.dns.HostsList
+import com.rtwp.hub.dpi.ByeDpi
+import com.rtwp.hub.dpi.DpiConfig
+import com.rtwp.hub.dpi.Tun2Socks
+import android.os.ParcelFileDescriptor
 import com.rtwp.hub.engine.AppLog
 import com.rtwp.hub.engine.Doh
 import com.rtwp.hub.engine.ProxyEngine
@@ -44,6 +48,7 @@ class HubService : VpnService() {
         val telegram: Boolean = false,
         val dns: Boolean = false,
         val dnsName: String = "",
+        val dpi: Boolean = false,
     )
 
     companion object {
@@ -59,9 +64,12 @@ class HubService : VpnService() {
         val state: StateFlow<State> = _state
 
         @Volatile private var dnsRef: DnsTun? = null
+        /** Идёт подбор стратегии: ByeDPI занят тестом, обход в сервисе временно выключен. */
+        @Volatile var testing = false
         fun dnsAnswered(): Int = dnsRef?.answered?.get() ?: 0
         fun hostsHits(): Int = dnsRef?.hostsHits?.get() ?: 0
         fun hostsSize(): Int = dnsRef?.hosts?.size ?: 0
+        fun dpiBytes(): Long = dnsRef?.forwarded?.get() ?: 0L
         /** Свежескачанный список — сразу в работающий DNS (если выбран этот же). */
         fun replaceHosts(t: HostsList.Table) { dnsRef?.let { if (it.hosts?.sourceId == t.sourceId) it.hosts = t } }
 
@@ -101,28 +109,32 @@ class HubService : VpnService() {
             }
         }
 
-        // --- DNS ---
-        if (s.dnsEnabled) {
-            val url = s.dnsUrl()
+        // --- DNS и обход DPI: общий tun ---
+        val dpiOn = s.dpiEnabled && !testing
+        if (s.dnsEnabled || dpiOn) {
+            val url = if (s.dnsEnabled) s.dnsUrl() else DnsProviders.byId(DnsProviders.DEFAULT)!!.url
             val client = try { DohClient(url) } catch (e: Exception) {
                 AppLog.e("DNS: неверный адрес «$url»: ${e.message}"); null
             }
             if (client != null) {
-                val key = url + "|" + s.hostsSource + "|" + s.ruDns
+                val key = listOf(url, s.dnsEnabled, s.hostsSource, s.ruDns, dpiOn, s.dpiStrategy(), s.dpiHosts.hashCode(), s.dpiDirect, s.dpiBlockQuic)
+                    .joinToString("|")
                 val cur = dns
                 if (cur == null) {
-                    startDns(client); dnsKey = key
+                    startTun(client, s); dnsKey = key
                 } else if (dnsKey != key) {
                     // Новый tun = новая сеть для Android: сбрасываются и наш кэш, и системный
                     // кэш DNS, иначе приложения ещё долго получают старые ответы.
                     dns = null
-                    startDns(client)
+                    stopDpi()
+                    startTun(client, s)
                     cur.stop()
                     dnsKey = key
-                    if (dns != null) AppLog.i("DNS: теперь ${dnsTitle(s)}")
+                    if (dns != null) AppLog.i("VPN перезапущен: " + listOfNotNull(
+                        "DNS ${dnsTitle(s)}".takeIf { s.dnsEnabled }, "обход DPI".takeIf { dpiRunning }).joinToString(", "))
                 }
                 dns?.ruMode = s.ruDns
-                dns?.let { attachHosts(it, s.hostsSource) }
+                dns?.let { attachHosts(it, if (s.dnsEnabled) s.hostsSource else HostsList.OFF) }
                 scheduleHostsUpdate()
             }
         } else stopDns()
@@ -130,8 +142,9 @@ class HubService : VpnService() {
         val st = State(
             running = engine != null || dns != null,
             telegram = engine != null,
-            dns = dns != null,
-            dnsName = if (dns != null) dnsTitle(s) else "",
+            dns = dns != null && s.dnsEnabled,
+            dnsName = if (dns != null && s.dnsEnabled) dnsTitle(s) else "",
+            dpi = dpiRunning,
         )
         _state.value = st
         if (!st.running) {
@@ -203,18 +216,32 @@ class HubService : VpnService() {
         main.postDelayed(hostsTick, 3 * 3600_000L)
     }
 
-    private fun startDns(client: DohClient) {
+    @Volatile private var dpiRunning = false
+    private var dpiThread: Thread? = null
+    private var hevStarted = false
+    private var hevPfd: ParcelFileDescriptor? = null
+
+    /**
+     * Поднять tun. Только DNS — маршрут на наш DNS-адрес (/32). С обходом DPI — весь IPv4:
+     * DNS отвечаем сами, остальное через socketpair → hev-socks5-tunnel → ByeDPI (127.0.0.1:11080).
+     */
+    private fun startTun(client: DohClient, s: Settings) {
         if (prepare(this) != null) {
-            AppLog.e("DNS: нет разрешения на VPN — включи модуль в приложении ещё раз")
+            AppLog.e("VPN: нет разрешения — включи модуль в приложении ещё раз")
+            client.close()
             return
         }
+        val withDpi = s.dpiEnabled && !testing && startByeDpi(s)
+        val mtu = if (withDpi) 8500 else 4000
+        // Отладка: tun целиком отдаём hev (DNS тогда 1.1.1.1 через туннель, наш DNS-модуль не работает)
+        val direct = withDpi && s.dpiDirect
         val pfd = try {
             Builder()
                 .setSession("RT Hub")
                 .addAddress(TUN_ADDR, 32)
-                .addDnsServer(TUN_DNS)
-                .addRoute(TUN_DNS, 32)
-                .setMtu(4000)
+                .addDnsServer(if (direct) "1.1.1.1" else TUN_DNS)
+                .also { if (withDpi) it.addRoute("0.0.0.0", 0) else it.addRoute(TUN_DNS, 32) }
+                .setMtu(mtu)
                 .setBlocking(true)
                 .addDisallowedApplication(packageName)
                 .also { if (Build.VERSION.SDK_INT >= 29) it.setMetered(false) }
@@ -225,14 +252,106 @@ class HubService : VpnService() {
         if (pfd == null) {
             AppLog.e("VPN не запустился (возможно, включён другой VPN)")
             client.close()
+            stopDpi()
             return
         }
-        val t = DnsTun(pfd, client)
+        var fwd: ParcelFileDescriptor? = null
+        if (withDpi) {
+            try {
+                val hevFd: ParcelFileDescriptor
+                if (direct) {
+                    hevFd = pfd.dup()
+                    AppLog.w("Обход DPI: режим отладки — tun напрямую в hev")
+                } else {
+                    val a = java.io.FileDescriptor()
+                    val b = java.io.FileDescriptor()
+                    android.system.Os.socketpair(android.system.OsConstants.AF_UNIX, android.system.OsConstants.SOCK_DGRAM, 0, a, b)
+                    fwd = ParcelFileDescriptor.dup(a)
+                    hevFd = ParcelFileDescriptor.dup(b)
+                    android.system.Os.close(a); android.system.Os.close(b)
+                }
+                val conf = java.io.File(filesDir, "hev.yml").apply { writeText(DpiConfig.hevConfig(mtu)) }
+                hevPfd = hevFd
+                hevStarted = Tun2Socks.TProxyStartService(conf.absolutePath, hevFd.fd)
+                if (!hevStarted) throw IllegalStateException("tun2socks не запустился")
+                dpiRunning = true
+                startDpiStats()
+                AppLog.i("Обход DPI: запущен (${DpiConfig.byId(s.dpiPreset)?.title ?: "своя стратегия"}, сайтов: ${DpiConfig.parseHosts(s.dpiHosts).size})")
+            } catch (e: Exception) {
+                AppLog.e("Обход DPI: ${e.message}")
+                try { fwd?.close() } catch (_: Exception) {}
+                fwd = null
+                stopDpi()
+            }
+        }
+        val t = DnsTun(pfd, client, fwd)
+        t.blockQuic = s.dpiBlockQuic
         t.systemDns = systemDns()
-        t.start()
+        if (!direct) t.start()
         dns = t
         dnsRef = t
-        AppLog.i("DNS: запущен через ${client.url.substringAfter("//").substringBefore('/')}")
+        if (s.dnsEnabled) AppLog.i("DNS: запущен через ${client.url.substringAfter("//").substringBefore('/')}")
+    }
+
+    private fun startDpiStats() {
+        Thread {
+            while (dpiRunning) {
+                Thread.sleep(5000)
+                val d = dns ?: continue
+                val st = try { Tun2Socks.TProxyGetStats() } catch (_: Throwable) { null }
+                AppLog.d("DPI: в туннель ${d.forwarded.get() / 1024} КБ, обратно ${d.returned.get() / 1024} КБ, QUIC отброшено ${d.quicDropped.get()}" +
+                    (st?.let { " · hev tx ${it[0]}п/${it[2] / 1024}КБ rx ${it[1]}п/${it[3] / 1024}КБ" } ?: ""))
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    /** Запустить ByeDPI в своём потоке и дождаться, пока он откроет порт. */
+    private fun startByeDpi(s: Settings): Boolean {
+        stopDpi()
+        val hostsFile = java.io.File(filesDir, "dpi_hosts.txt")
+        hostsFile.writeText(DpiConfig.parseHosts(s.dpiHosts).joinToString("\n") + "\n")
+        val args = DpiConfig.buildArgs(s.dpiStrategy(), hostsFile.absolutePath)
+        val th = Thread({
+            try {
+                val r = ByeDpi.jniStart(args)
+                if (r != 0) AppLog.e("ByeDPI завершился с кодом $r — проверь параметры стратегии")
+            } catch (e: Throwable) {
+                AppLog.e("ByeDPI: ${e.message}")
+            }
+        }, "byedpi").apply { isDaemon = true; start() }
+        dpiThread = th
+        // Проверка порта — в отдельном потоке: на главном Android запрещает сеть (даже localhost)
+        val ok = java.util.concurrent.atomic.AtomicBoolean(false)
+        val checker = Thread {
+            val deadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < deadline && th.isAlive) {
+                try {
+                    java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", DpiConfig.PORT), 200) }
+                    ok.set(true); return@Thread
+                } catch (_: Exception) { Thread.sleep(100) }
+            }
+        }.apply { start() }
+        checker.join(3500)
+        if (ok.get()) return true
+        AppLog.e("ByeDPI не открыл порт ${DpiConfig.PORT}")
+        stopDpi()
+        return false
+    }
+
+    private fun stopDpi() {
+        if (hevStarted) {
+            try { Tun2Socks.TProxyStopService() } catch (_: Throwable) {}
+            hevStarted = false
+        }
+        try { hevPfd?.close() } catch (_: Exception) {}
+        hevPfd = null
+        dpiThread?.let {
+            try { ByeDpi.jniStop() } catch (_: Throwable) {}
+            it.join(2000)
+        }
+        dpiThread = null
+        if (dpiRunning) AppLog.i("Обход DPI: остановлен")
+        dpiRunning = false
     }
 
     /** DNS-серверы сети под VPN (наше приложение исключено из VPN, так что activeNetwork — настоящая сеть). */
@@ -244,9 +363,10 @@ class HubService : VpnService() {
     } catch (_: Exception) { emptyList() }
 
     private fun stopDns() {
+        stopDpi()
         dns?.let {
             it.stop()
-            AppLog.i("DNS: остановлен")
+            AppLog.i("VPN: остановлен")
         }
         dns = null
         dnsKey = null
@@ -256,7 +376,7 @@ class HubService : VpnService() {
     override fun onRevoke() {
         AppLog.w("VPN отключён системой (включили другой VPN?)")
         stopDns()
-        _state.value = _state.value.copy(dns = false, dnsName = "", running = engine != null)
+        _state.value = _state.value.copy(dns = false, dnsName = "", dpi = false, running = engine != null)
         if (engine == null) shutdown()
     }
 
@@ -272,6 +392,7 @@ class HubService : VpnService() {
         val parts = buildList {
             if (st.telegram) add("Telegram")
             if (st.dns) add("DNS: ${st.dnsName}")
+            if (st.dpi) add("обход DPI")
         }
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_hub)

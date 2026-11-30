@@ -87,6 +87,8 @@ import androidx.compose.ui.unit.sp
 import com.rtwp.hub.dns.DnsCheck
 import com.rtwp.hub.dns.DnsProviders
 import com.rtwp.hub.dns.HostsList
+import com.rtwp.hub.dpi.DpiConfig
+import com.rtwp.hub.dpi.DpiTester
 import com.rtwp.hub.engine.AppLog
 import com.rtwp.hub.engine.Diagnostics
 import com.rtwp.hub.engine.Level
@@ -151,6 +153,7 @@ fun App() {
 
     var tgOn by remember { mutableStateOf(settings.tgEnabled) }
     var dnsOn by remember { mutableStateOf(settings.dnsEnabled) }
+    var dpiOn by remember { mutableStateOf(settings.dpiEnabled) }
     var activeConns by remember { mutableIntStateOf(0) }
     var dnsCount by remember { mutableIntStateOf(0) }
     var hostsHits by remember { mutableIntStateOf(0) }
@@ -165,12 +168,12 @@ fun App() {
 
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) HubService.apply(ctx)
-        else Toast.makeText(ctx, "Без разрешения на VPN модуль DNS не работает", Toast.LENGTH_LONG).show()
+        else Toast.makeText(ctx, "Без разрешения на VPN модули DNS и обхода DPI не работают", Toast.LENGTH_LONG).show()
     }
     val actions = remember {
         object : Actions {
             override fun startOrApply() {
-                if (settings.dnsEnabled) {
+                if (settings.dnsEnabled || settings.dpiEnabled) {
                     VpnService.prepare(ctx)?.let { vpnLauncher.launch(it); return }
                 }
                 HubService.apply(ctx)
@@ -191,9 +194,10 @@ fun App() {
         Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
             when (page) {
                 Page.HOME -> Home(
-                    st, tgOn, dnsOn, activeConns, dnsCount, settings, actions,
+                    st, tgOn, dnsOn, dpiOn, activeConns, dnsCount, settings, actions,
                     onTg = { tgOn = it; settings.tgEnabled = it; actions.changed() },
                     onDns = { dnsOn = it; settings.dnsEnabled = it; actions.changed() },
+                    onDpi = { dpiOn = it; settings.dpiEnabled = it; actions.changed() },
                     go = { page = it },
                 )
                 Page.TELEGRAM -> TelegramPage(st, tgOn, activeConns, settings, actions, { page = Page.HOME }) {
@@ -202,7 +206,9 @@ fun App() {
                 Page.DNS -> DnsPage(st, dnsOn, dnsCount, hostsHits, settings, actions, { page = Page.HOME }) {
                     dnsOn = it; settings.dnsEnabled = it; actions.changed()
                 }
-                Page.DPI -> DpiPage { page = Page.HOME }
+                Page.DPI -> DpiPage(st, dpiOn, settings, actions, { page = Page.HOME }) {
+                    dpiOn = it; settings.dpiEnabled = it; actions.changed()
+                }
                 Page.LOG -> LogPage(actions) { page = Page.HOME }
                 Page.ABOUT -> AboutPage(actions) { page = Page.HOME }
             }
@@ -223,8 +229,9 @@ private interface Actions {
 
 @Composable
 private fun Home(
-    st: HubService.State, tgOn: Boolean, dnsOn: Boolean, conns: Int, dnsCount: Int,
-    settings: Settings, a: Actions, onTg: (Boolean) -> Unit, onDns: (Boolean) -> Unit, go: (Page) -> Unit,
+    st: HubService.State, tgOn: Boolean, dnsOn: Boolean, dpiOn: Boolean, conns: Int, dnsCount: Int,
+    settings: Settings, a: Actions, onTg: (Boolean) -> Unit, onDns: (Boolean) -> Unit, onDpi: (Boolean) -> Unit,
+    go: (Page) -> Unit,
 ) {
     val ctx = LocalContext.current
     var update by remember { mutableStateOf<Release?>(null) }
@@ -267,21 +274,22 @@ private fun Home(
                 Text(if (st.running) "Работает" else "Остановлено", color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 Text(
                     if (st.running) listOfNotNull(
-                        "Telegram".takeIf { st.telegram }, "DNS".takeIf { st.dns }
+                        "Telegram".takeIf { st.telegram }, "DNS".takeIf { st.dns }, "обход DPI".takeIf { st.dpi }
                     ).joinToString(" · ") else "Включи модули и нажми «Запустить»",
                     color = C.muted, fontSize = 13.sp
                 )
             }
         }
         BigButton(if (st.running) "Остановить" else "Запустить", danger = st.running) {
-            if (st.running) HubService.stop(ctx) else if (!tgOn && !dnsOn) a.toast("Включи хотя бы один модуль") else a.startOrApply()
+            if (st.running) HubService.stop(ctx) else if (!tgOn && !dnsOn && !dpiOn) a.toast("Включи хотя бы один модуль") else a.startOrApply()
         }
     }
 
     Group("Обход блокировок")
     NavRow(Icons.Filled.Send, "Telegram", if (st.telegram) "127.0.0.1:${settings.port} · соединений: $conns" else "Прокси через WebSocket и Cloudflare",
         active = st.telegram, checked = tgOn, onCheck = onTg) { go(Page.TELEGRAM) }
-    NavRow(Icons.Filled.Build, "Обход DPI", "YouTube, Discord — скоро", active = false, checked = null) { go(Page.DPI) }
+    NavRow(Icons.Filled.Build, "Обход DPI", if (st.dpi) "Работает · ByeDPI" else "YouTube, Discord и другие (ByeDPI)",
+        active = st.dpi, checked = dpiOn, onCheck = onDpi) { go(Page.DPI) }
 
     Group("Сеть")
     NavRow(Icons.Filled.LocationOn, "DNS и Hosts", if (st.dns) "${st.dnsName} · ответов: $dnsCount" else "Доступ к ИИ: ChatGPT, Gemini, Claude",
@@ -460,11 +468,109 @@ private fun DnsPage(st: HubService.State, on: Boolean, count: Int, hits: Int, s:
 // ---------------- Остальные страницы ----------------
 
 @Composable
-private fun DpiPage(back: () -> Unit) {
-    PageHeader("Обход DPI", "YouTube, Discord и другие сайты, которые тормозят", back)
-    Section("Скоро") {
-        Text("Модуль на движке ByeDPI: замедленные сайты будут работать без VPN-сервера.", color = C.text)
-        Hint("Telegram-модуль и DNS при этом продолжат работать — всё внутри одного VPN.")
+private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, back: () -> Unit, onToggle: (Boolean) -> Unit) {
+    var preset by remember { mutableStateOf(s.dpiPreset) }
+    var custom by remember { mutableStateOf(s.dpiCustom) }
+    var hosts by remember { mutableStateOf(s.dpiHosts) }
+    var traffic by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(st.dpi) {
+        while (st.dpi) { traffic = HubService.dpiBytes(); delay(1000) }
+    }
+
+    PageHeader("Обход DPI", "YouTube, Discord и другие замедленные сайты (ByeDPI)", back)
+
+    Section("Модуль") {
+        ToggleRow(
+            "Включить",
+            if (st.dpi) "Работает · через ByeDPI прошло ${traffic / 1_048_576} МБ" else "Весь трафик телефона пойдёт через RT Hub, обход — только для сайтов из списка",
+            on, onToggle
+        )
+        Hint("Остальные сайты идут как обычно, без приёмов обхода: на Tele2 лишние приёмы «замораживают» соединения. Telegram и DNS-модуль продолжают работать.")
+        var quic by remember { mutableStateOf(s.dpiBlockQuic) }
+        ToggleRow("Блокировать QUIC", "YouTube и браузеры качают по UDP (QUIC), его режут. Без QUIC они переходят на TCP, где работает обход", quic) {
+            quic = it; s.dpiBlockQuic = it; a.changed()
+        }
+    }
+
+    Section("Подбор стратегии") {
+        val ts by DpiTester.state.collectAsState()
+        val ctx = LocalContext.current
+        LaunchedEffect(Unit) { DpiTester.loadSaved(ctx) }
+        var siteSet by remember { mutableStateOf("youtube") }
+        Hint("Как «Тест прокси» в ByeByeDPI: по очереди пробуем ${DpiTester.strategies(ctx).size} стратегий на тестовых сайтах и считаем, сколько открылось. Потом применяешь лучшую. Занимает несколько минут, обход на это время выключается.")
+        Text("Что проверяем", color = C.muted, fontSize = 12.sp)
+        Options(DpiTester.siteSets.map { it.id to it.title }, siteSet) { if (!ts.running) siteSet = it }
+        if (ts.running) {
+            Text(ts.message, color = C.text, fontWeight = FontWeight.SemiBold)
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { if (ts.count > 0) ts.current.toFloat() / ts.count else 0f },
+                color = C.accent, trackColor = C.card2, modifier = Modifier.fillMaxWidth()
+            )
+            BigButton("Остановить проверку", secondary = true) { DpiTester.stop() }
+        } else {
+            BigButton("Проверить стратегии") { DpiTester.start(ctx, siteSet) }
+            if (ts.message.isNotEmpty()) Text(ts.message, color = C.text, fontWeight = FontWeight.SemiBold)
+        }
+        ts.results.take(8).forEach { r ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.card2)
+                    .border(1.dp, C.border, RoundedCornerShape(12.dp)).padding(10.dp)
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("№${r.index} · ${r.ok} из ${r.total} сайтов", color = if (r.ok == r.total) C.green else C.text, fontWeight = FontWeight.SemiBold)
+                    Text(r.args, color = C.muted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 2)
+                }
+                Chip("Применить", accent = true) {
+                    val wrapped = DpiTester.wrapForHosts(r.args)
+                    s.dpiCustom = wrapped; s.dpiPreset = DpiConfig.CUSTOM
+                    custom = wrapped; preset = DpiConfig.CUSTOM
+                    a.changed(); a.toast("Стратегия №${r.index} применена")
+                }
+            }
+        }
+    }
+
+    Section("Стратегия") {
+        Options(DpiConfig.presets.map { it.id to it.title } + (DpiConfig.CUSTOM to "Своя"), preset) {
+            preset = it; s.dpiPreset = it
+            if (it != DpiConfig.CUSTOM) a.changed()
+        }
+        val p = DpiConfig.byId(preset)
+        if (p != null) {
+            Hint(p.note)
+            Text(p.args, color = C.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        } else {
+            Field(custom, "Параметры ByeDPI (\$HOSTS — файл списка)") { custom = it; s.dpiCustom = it }
+            FlowRow2 {
+                Chip("Применить", accent = true) { a.changed() }
+                Chip("Взять из «Стандарт»") { custom = DpiConfig.presets.first().args; s.dpiCustom = custom }
+            }
+        }
+    }
+
+    Section("Отладка") {
+        var direct by remember { mutableStateOf(s.dpiDirect) }
+        ToggleRow("Туннель без перехвата DNS", "tun целиком в hev-socks5-tunnel, DNS 1.1.1.1. Только для проверки", direct) {
+            direct = it; s.dpiDirect = it; a.changed()
+        }
+    }
+
+    Section("Сайты для обхода") {
+        Hint("По одному домену в строке, поддомены входят автоматически.")
+        OutlinedTextField(
+            value = hosts, onValueChange = { hosts = it }, minLines = 6, maxLines = 14,
+            textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = C.text),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = C.accent, unfocusedBorderColor = C.border, cursorColor = C.accent,
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text("Доменов: ${DpiConfig.parseHosts(hosts).size}", color = C.muted, fontSize = 12.sp)
+        FlowRow2 {
+            Chip("Сохранить и применить", accent = true) { s.dpiHosts = hosts; a.changed(); a.toast("Список сохранён") }
+            Chip("Вернуть стандартный") { hosts = DpiConfig.defaultHosts; s.dpiHosts = hosts; a.changed() }
+        }
     }
 }
 

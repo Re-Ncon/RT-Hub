@@ -1,0 +1,238 @@
+package com.rtwp.hub.dpi
+
+import android.content.Context
+import com.rtwp.hub.HubService
+import com.rtwp.hub.engine.AppLog
+import com.rtwp.hub.engine.Doh
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+/**
+ * Подбор стратегии, как «Тест прокси» в ByeByeDPI (стратегии и списки сайтов оттуда, GPLv3):
+ * по очереди запускаем ByeDPI с каждой стратегией и открываем тестовые сайты через него.
+ * Сайт открылся, если ответ пришёл целиком (DPI обычно обрывает поток на первых килобайтах).
+ */
+object DpiTester {
+    data class SiteSet(val id: String, val title: String, val files: List<String>)
+
+    val siteSets = listOf(
+        SiteSet("youtube", "YouTube", listOf("proxytest_youtube.sites", "proxytest_googlevideo.sites")),
+        SiteSet("discord", "Discord", listOf("proxytest_discord.sites")),
+        SiteSet("social", "Соцсети", listOf("proxytest_social.sites")),
+        SiteSet("all", "Всё сразу", listOf(
+            "proxytest_youtube.sites", "proxytest_googlevideo.sites", "proxytest_discord.sites", "proxytest_social.sites",
+        )),
+    )
+
+    data class Result(val index: Int, val args: String, val ok: Int, val total: Int)
+
+    data class State(
+        val running: Boolean = false,
+        val current: Int = 0,
+        val count: Int = 0,
+        val siteSet: String = "",
+        val results: List<Result> = emptyList(),
+        val message: String = "",
+    )
+
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state
+    @Volatile private var cancel = false
+    private const val TEST_PORT = 11081
+    private const val TIMEOUT = 5000
+
+    fun strategies(ctx: Context): List<String> =
+        ctx.assets.open("dpi/proxytest_strategies.list").bufferedReader().use { it.readText() }
+            .replace("{sni}", "google.com")
+            .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+
+    private fun sites(ctx: Context, set: SiteSet): List<String> = set.files.flatMap { f ->
+        ctx.assets.open("dpi/$f").bufferedReader().use { it.readText() }.lines()
+    }.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.distinct()
+
+    fun stop() { cancel = true }
+
+    private fun saveFile(ctx: Context) = java.io.File(ctx.filesDir, "dpi_test.txt")
+
+    /** Результаты прошлой проверки (переживают перезапуск приложения). */
+    fun loadSaved(ctx: Context) {
+        if (_state.value.running || _state.value.results.isNotEmpty()) return
+        val f = saveFile(ctx)
+        if (!f.exists()) return
+        try {
+            val lines = f.readLines()
+            val head = lines.firstOrNull()?.split('	') ?: return
+            val res = lines.drop(1).mapNotNull { l ->
+                val p = l.split('	', limit = 4)
+                if (p.size < 4) null else Result(p[0].toInt(), p[3], p[1].toInt(), p[2].toInt())
+            }
+            _state.value = State(siteSet = head.getOrElse(0) { "" }, results = res,
+                message = "Прошлая проверка (${head.getOrElse(0) { "" }}): ${head.getOrElse(1) { "" }}")
+        } catch (_: Exception) {}
+    }
+
+    private fun save(ctx: Context, set: String, results: List<Result>) {
+        try {
+            val date = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+            saveFile(ctx).writeText(
+                "$set\t$date\n" + results.sortedByDescending { it.ok }.joinToString("\n") { "${it.index}\t${it.ok}\t${it.total}\t${it.args}" }
+            )
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Стратегию из теста — в рабочую: обход только для сайтов из списка.
+     * В начало и после каждого «-A…» (новая группа) добавляем «-H $HOSTS».
+     */
+    fun wrapForHosts(args: String): String {
+        val out = ArrayList<String>()
+        out += listOf("-H", "\$HOSTS")
+        for (t in args.split(Regex("\\s+")).filter { it.isNotEmpty() }) {
+            out += t
+            if (t.startsWith("-A") && t.length > 2) out += listOf("-H", "\$HOSTS")
+        }
+        return out.joinToString(" ")
+    }
+
+    /** Запуск в фоне. ByeDPI один на процесс, поэтому на время теста обход DPI в сервисе выключается. */
+    fun start(ctx: Context, setId: String) {
+        if (_state.value.running) return
+        val set = siteSets.firstOrNull { it.id == setId } ?: siteSets.first()
+        cancel = false
+        Thread({ run(ctx.applicationContext, set) }, "dpi-test").apply { isDaemon = true; start() }
+    }
+
+    private fun run(ctx: Context, set: SiteSet) {
+        val list = strategies(ctx)
+        val sites = sites(ctx, set)
+        _state.value = State(running = true, count = list.size, siteSet = set.title, message = "Готовлюсь…")
+        val wasDpi = HubService.state.value.dpi
+        try {
+            HubService.testing = true
+            if (wasDpi) {
+                HubService.apply(ctx)
+                val until = System.currentTimeMillis() + 8000
+                while (HubService.state.value.dpi && System.currentTimeMillis() < until) Thread.sleep(200)
+            }
+            // адреса сайтов — один раз через DoH (у ByeDPI нет своего защищённого DNS)
+            _state.value = _state.value.copy(message = "Узнаю адреса ${sites.size} сайтов…")
+            val ips = sites.associateWith { Doh.resolve(it).firstOrNull() }
+            val reachable = sites.filter { ips[it] != null }
+            AppLog.i("Подбор стратегии: ${list.size} стратегий × ${reachable.size} сайтов (${set.title})")
+            val results = ArrayList<Result>()
+            val pool = Executors.newFixedThreadPool(16)
+            try {
+                for ((i, args) in list.withIndex()) {
+                    if (cancel) break
+                    _state.value = _state.value.copy(current = i + 1, message = "Стратегия ${i + 1} из ${list.size}")
+                    val ok = testStrategy(args, reachable, ips, pool)
+                    results += Result(i + 1, args, ok, reachable.size)
+                    _state.value = _state.value.copy(results = results.sortedByDescending { it.ok })
+                    save(ctx, set.title, results)
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+            val best = results.maxByOrNull { it.ok }
+            val msg = when {
+                cancel -> "Остановлено"
+                best == null -> "Нет результатов"
+                else -> "Готово. Лучшая: №${best.index} — ${best.ok} из ${best.total} сайтов"
+            }
+            AppLog.i("Подбор стратегии: $msg")
+            _state.value = _state.value.copy(running = false, message = msg)
+        } catch (e: Exception) {
+            AppLog.e("Подбор стратегии: ${e.message}")
+            _state.value = _state.value.copy(running = false, message = "Ошибка: ${e.message}")
+        } finally {
+            HubService.testing = false
+            if (wasDpi) HubService.apply(ctx)
+        }
+    }
+
+    private fun testStrategy(args: String, sites: List<String>, ips: Map<String, String?>, pool: java.util.concurrent.ExecutorService): Int {
+        val argv = (listOf("ciadpi", "-i", "127.0.0.1", "-p", TEST_PORT.toString()) +
+            args.split(Regex("\\s+")).filter { it.isNotEmpty() }).toTypedArray()
+        val th = Thread({
+            try { ByeDpi.jniStart(argv) } catch (_: Throwable) {}
+        }, "byedpi-test").apply { isDaemon = true; start() }
+        try {
+            if (!waitPort(th)) return 0
+            val futures: List<Future<Boolean>> = sites.map { s -> pool.submit<Boolean> { check(s, ips[s]!!) } }
+            return futures.count { f -> try { f.get(TIMEOUT * 3L, TimeUnit.MILLISECONDS) } catch (_: Exception) { false } }
+        } finally {
+            try { ByeDpi.jniStop() } catch (_: Throwable) {}
+            th.join(3000)
+        }
+    }
+
+    private fun waitPort(th: Thread): Boolean {
+        val until = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < until && th.isAlive) {
+            try {
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", TEST_PORT), 200) }
+                return true
+            } catch (_: Exception) { Thread.sleep(50) }
+        }
+        return false
+    }
+
+    /** HTTPS GET / через ByeDPI; успех — если ответ пришёл целиком (или до 1 МБ без длины). */
+    private fun check(host: String, ip: String): Boolean {
+        var raw: Socket? = null
+        return try {
+            raw = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", TEST_PORT)))
+            raw.soTimeout = TIMEOUT
+            raw.connect(InetSocketAddress(ip, 443), TIMEOUT)
+            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, 443, true) as SSLSocket
+            ssl.use {
+                it.startHandshake()
+                it.outputStream.write(
+                    "GET / HTTP/1.1\r\nHost: $host\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n".toByteArray()
+                )
+                val input = it.inputStream.buffered()
+                val status = readLine(input) ?: return false
+                if (!status.startsWith("HTTP/")) return false
+                var length = -1L
+                while (true) {
+                    val line = readLine(input) ?: return false
+                    if (line.isEmpty()) break
+                    if (line.startsWith("content-length:", ignoreCase = true)) length = line.substringAfter(':').trim().toLongOrNull() ?: -1
+                }
+                val limit = if (length > 0) length else 1024L * 1024
+                val buf = ByteArray(8192)
+                var got = 0L
+                while (got < limit) {
+                    val n = input.read(buf, 0, minOf(buf.size.toLong(), limit - got).toInt())
+                    if (n < 0) break
+                    got += n
+                }
+                length <= 0 || got >= length
+            }
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { raw?.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun readLine(i: InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val c = i.read()
+            if (c < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (c == '\n'.code) return sb.toString().trimEnd('\r')
+            sb.append(c.toChar())
+            if (sb.length > 8192) return null
+        }
+    }
+}

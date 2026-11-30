@@ -18,10 +18,27 @@ import kotlin.concurrent.thread
  * «DNS-серверу» (маршрут /32): берём UDP:53, отправляем запрос по DoH и пишем ответ
  * обратно в tun от имени того же адреса.
  */
-class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
+class DnsTun(
+    private val pfd: ParcelFileDescriptor,
+    client: DohClient,
+    /** Модуль обхода DPI: всё, что не DNS, уходит сюда (socketpair до hev-socks5-tunnel). */
+    private val fwd: ParcelFileDescriptor? = null,
+) {
     @Volatile var client: DohClient = client
     @Volatile private var running = true
     private val out = FileOutputStream(pfd.fileDescriptor)
+    private val fwdOut = fwd?.let { FileOutputStream(it.fileDescriptor) }
+    val forwarded = java.util.concurrent.atomic.AtomicLong()
+    val returned = java.util.concurrent.atomic.AtomicLong()
+    /** Не пускать QUIC (UDP:443): приложения переходят на TCP, где работает обход DPI. */
+    @Volatile var blockQuic = true
+    val quicDropped = AtomicInteger()
+
+    private fun isQuic(b: ByteArray, n: Int): Boolean {
+        if (n < 28 || (b[0].toInt() shr 4) != 4 || b[9].toInt() != 17) return false
+        val ihl = (b[0].toInt() and 0x0F) * 4
+        return n >= ihl + 4 && u16(b, ihl + 2) == 443
+    }
     private val exec = Executors.newFixedThreadPool(8) { r -> Thread(r, "hub-dns").apply { isDaemon = true } }
     private val cache = ConcurrentHashMap<String, Pair<ByteArray, Long>>()
     private val fails = AtomicInteger()
@@ -29,6 +46,7 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
 
     fun start() {
         thread(name = "hub-tun", isDaemon = true) { loop() }
+        if (fwd != null) thread(name = "hub-tun-back", isDaemon = true) { backLoop(fwd) }
     }
 
     fun stop() {
@@ -36,11 +54,31 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
         exec.shutdownNow()
         client.close()
         try { pfd.close() } catch (_: Exception) {}
+        try { fwd?.close() } catch (_: Exception) {}
+    }
+
+    /** Ответы от hev-socks5-tunnel → обратно в tun. */
+    private fun backLoop(f: ParcelFileDescriptor) {
+        val input = FileInputStream(f.fileDescriptor)
+        val buf = ByteArray(65535)
+        val pf = StructPollfd().apply { fd = f.fileDescriptor; events = OsConstants.POLLIN.toShort() }
+        while (running) {
+            try {
+                if (Os.poll(arrayOf(pf), 500) <= 0) continue
+                val n = input.read(buf)
+                if (n <= 0) continue
+                synchronized(out) { out.write(buf, 0, n) }
+                returned.addAndGet(n.toLong())
+            } catch (e: Exception) {
+                if (running) AppLog.e("DPI tun: ${e.message}")
+                break
+            }
+        }
     }
 
     private fun loop() {
         val input = FileInputStream(pfd.fileDescriptor)
-        val buf = ByteArray(32767)
+        val buf = ByteArray(65535)
         val pfdPoll = StructPollfd().apply { fd = pfd.fileDescriptor; events = OsConstants.POLLIN.toShort() }
         while (running) {
             try {
@@ -48,7 +86,11 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
                 if (Os.poll(arrayOf(pfdPoll), 500) <= 0) continue
                 val n = input.read(buf)
                 if (n <= 0) continue
-                handlePacket(buf.copyOf(n))
+                if (!handleDns(buf, n) && fwdOut != null) {
+                    if (blockQuic && isQuic(buf, n)) { quicDropped.incrementAndGet(); continue }
+                    fwdOut.write(buf, 0, n)
+                    forwarded.addAndGet(n.toLong())
+                }
             } catch (e: Exception) {
                 if (running) AppLog.e("DNS tun: ${e.message}")
                 break
@@ -56,20 +98,23 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
         }
     }
 
-    private fun handlePacket(p: ByteArray) {
-        if (p.size < 28 || (p[0].toInt() shr 4) != 4) return
-        val ihl = (p[0].toInt() and 0x0F) * 4
-        if (p[9].toInt() != 17 || p.size < ihl + 8) return // только UDP
-        val dstPort = u16(p, ihl + 2)
-        if (dstPort != 53) return
+    /** DNS-запрос к нашему адресу — отвечаем сами (true). Остальное — false. */
+    private fun handleDns(b: ByteArray, size: Int): Boolean {
+        if (size < 28 || (b[0].toInt() shr 4) != 4) return false
+        val ihl = (b[0].toInt() and 0x0F) * 4
+        if (b[9].toInt() != 17 || size < ihl + 8) return false // только UDP
+        if (!(b[16] == DNS_IP[0] && b[17] == DNS_IP[1] && b[18] == DNS_IP[2] && b[19] == DNS_IP[3])) return false
+        if (u16(b, ihl + 2) != 53) return false
+        val p = b.copyOf(size)
         val udpLen = u16(p, ihl + 4)
         val end = minOf(p.size, ihl + udpLen)
-        if (end <= ihl + 8 + 12) return
+        if (end <= ihl + 8 + 12) return true
         val query = p.copyOfRange(ihl + 8, end)
-        if (exec is ThreadPoolExecutor && exec.queue.size > 200) return
+        if (exec is ThreadPoolExecutor && exec.queue.size > 200) return true
         try {
             exec.execute { answer(p, ihl, query) }
         } catch (_: Exception) {}
+        return true
     }
 
     /** hosts-список: домены ИИ → адреса прокси. null — выключен. */
@@ -169,6 +214,8 @@ class DnsTun(private val pfd: ParcelFileDescriptor, client: DohClient) {
 
     companion object {
         private const val CACHE_MS = 60_000L
+        /** Адрес нашего «DNS-сервера» в tun (HubService.TUN_DNS). */
+        private val DNS_IP = byteArrayOf(10, 111, 222.toByte(), 2)
         const val RU_DOH = "doh"
         const val RU_YANDEX = "yandex"
         const val RU_SYSTEM = "system"
