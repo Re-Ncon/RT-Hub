@@ -80,6 +80,11 @@ class Settings(ctx: Context) {
         get() = p.getString("dpi_quic_allow", null) ?: DEFAULT_QUIC_ALLOW
         set(v) = p.edit().putString("dpi_quic_allow", v).apply()
 
+    /** Разрешить отладочные команды через intent (adb). По умолчанию выключено. */
+    var adbLab: Boolean
+        get() = p.getBoolean("adb_lab", false)
+        set(v) = p.edit().putBoolean("adb_lab", v).apply()
+
     /** Подставной первый пакет QUIC с безобидным именем (обход блокировки QUIC по SNI). */
     var quicDecoy: Boolean
         get() = p.getBoolean("quic_decoy", true)

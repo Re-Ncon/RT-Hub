@@ -120,6 +120,8 @@ class MainActivity : ComponentActivity() {
 
     /** Лаборатория стратегий для отладки через adb (см. DpiTester.lab). */
     private fun labFromIntent(i: Intent?) {
+        // команды через adb — только если пользователь сам включил «Отладку через adb» (иначе их может послать любое приложение)
+        if (i == null || !Settings(this).adbLab) return
         if (i?.getBooleanExtra("hub_start", false) == true) { i.removeExtra("hub_start"); HubService.apply(this) }
         i?.getStringExtra("quic_sni")?.let { q -> i.removeExtra("quic_sni")
             val p = q.split('|')
@@ -631,6 +633,10 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
     }
 
     Section("Отладка") {
+        var lab by remember { mutableStateOf(s.adbLab) }
+        ToggleRow("Отладка через adb", "Разрешить команды лаборатории (подбор, QUIC-опыты, запуск) через adb. Только для разработки — иначе выключено", lab) {
+            lab = it; s.adbLab = it
+        }
         var trace by remember { mutableStateOf(AppLog.traceDns) }
         ToggleRow("Писать DNS-запросы в logcat", "Какие домены спрашивают приложения (для разбора проблем)", trace) {
             trace = it; AppLog.traceDns = it
