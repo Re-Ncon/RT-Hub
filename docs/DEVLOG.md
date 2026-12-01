@@ -11,8 +11,8 @@ RT Hub — Android-приложение-панель (Kotlin, Compose, без ro
 Предыдущий проект — RTWP (`../fork-reTGWSPX`, https://github.com/Re-Ncon/RTWP), его журнал
 `fork-reTGWSPX/docs/DEVLOG.md` — там проверенные выводы о блокировках у операторов.
 
-- Пакет: `com.rtwp.hub`, версия 0.3.0 (versionCode 3). Лицензия GPLv3 (движок взят из RTWP).
-- Репозиторий: https://github.com/Re-Ncon/RT-Hub (публичный, ветка `main`). Релизы: **v0.2.0** (30.11.2026), **v0.3.0** (01.12.2026 — самообучение, обход QUIC по SNI).
+- Пакет: `com.rtwp.hub`, версия 0.3.1 (versionCode 4). Лицензия GPLv3 (движок взят из RTWP).
+- Репозиторий: https://github.com/Re-Ncon/RT-Hub (публичный, ветка `main`). Релизы: **v0.2.0** (30.11.2026), **v0.3.0** (01.12.2026 — самообучение, обход QUIC по SNI), **v0.3.1** (01.12.2026 — виджеты, плитка, справка, «Телефон и скорость», батарея).
   Проверка обновлений сравнивает тег `vX.Y.Z` с `versionName` → при релизе поднимать
   `versionCode`/`versionName` в `app/build.gradle.kts` и прикладывать `RT-Hub-vX.Y.Z.apk`.
   Пушить и выпускать — только по команде пользователя.
