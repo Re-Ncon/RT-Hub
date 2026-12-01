@@ -171,6 +171,7 @@ class HubService : VpnService() {
             dpi = dpiRunning,
         )
         _state.value = st
+        notifyUi()
         if (!st.running) {
             AppLog.w("Ни один модуль не запущен")
             shutdown()
@@ -346,6 +347,21 @@ class HubService : VpnService() {
 
     private fun installed(pkg: String) = try { packageManager.getApplicationInfo(pkg, 0); true } catch (_: Exception) { false }
 
+    /** Плитка в шторке и виджет показывают актуальное состояние; пока работаем — виджет раз в минуту (температура). */
+    private fun notifyUi() {
+        HubTileService.requestUpdate(this)
+        HubWidget.update(this)
+        main.removeCallbacks(widgetTick)
+        if (_state.value.running) main.postDelayed(widgetTick, 60_000L)
+    }
+
+    private val widgetTick = object : Runnable {
+        override fun run() {
+            HubWidget.update(this@HubService)
+            if (_state.value.running) main.postDelayed(this, 60_000L)
+        }
+    }
+
     private fun startDpiStats() {
         Thread {
             while (dpiRunning) {
@@ -435,6 +451,7 @@ class HubService : VpnService() {
         AppLog.w("VPN отключён системой (включили другой VPN?)")
         stopDns()
         _state.value = _state.value.copy(dns = false, dnsName = "", dpi = false, running = engine != null)
+        notifyUi()
         if (engine == null) shutdown()
     }
 
@@ -530,6 +547,7 @@ class HubService : VpnService() {
         engine?.stop(); engine = null; engineKey = null
         stopDns()
         _state.value = State()
+        notifyUi()
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
     }

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RT Hub</string>
+    <string name="circles_desc">Светящиеся дуги: Telegram, обход DPI, DNS и RT Hub — каждый включается отдельно. Зелёная — включено, синяя — выключено</string>
+    <string name="widget_desc">Статус RT Hub: температура, DPI, Telegram, DNS и кнопка вкл/выкл. Цвет меняется кнопкой ◐</string>
 </resources>

@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/w_bg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_bg"
+        android:tint="#081426"
+        android:importantForAccessibility="no" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="vertical"
+        android:padding="14dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@mipmap/ic_launcher"
+                android:importantForAccessibility="no" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="RT "
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:shadowColor="#99000000"
+                android:shadowRadius="4" />
+
+            <TextView
+                android:id="@+id/w_hub"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Hub"
+                android:textColor="#4A8FDB"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:shadowColor="#99000000"
+                android:shadowRadius="4" />
+
+            <TextView
+                android:id="@+id/w_temp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="—"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:shadowColor="#99000000"
+                android:shadowRadius="4" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/w_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="Выключен"
+            android:textColor="#4A8FDB"
+            android:textSize="24sp"
+            android:textStyle="bold"
+            android:shadowColor="#99000000"
+            android:shadowRadius="4" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/w_dpi"
+                style="@style/WidgetChip"
+                android:text="● DPI" />
+
+            <TextView
+                android:id="@+id/w_tg"
+                style="@style/WidgetChip"
+                android:text="● TG" />
+
+            <TextView
+                android:id="@+id/w_dns"
+                style="@style/WidgetChip"
+                android:text="● DNS" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:id="@+id/w_btn_box"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1">
+
+                <ImageView
+                    android:id="@+id/w_btn_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/widget_btn"
+                    android:tint="#064481"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/w_btn"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:text="Включить"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/w_pal"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:gravity="center"
+                android:paddingStart="12dp"
+                android:paddingEnd="4dp"
+                android:text="◐ Синий"
+                android:textColor="#4A8FDB"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:shadowColor="#99000000"
+                android:shadowRadius="4" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

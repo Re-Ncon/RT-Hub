@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -77,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -174,7 +176,7 @@ fun HubTheme(content: @Composable () -> Unit) {
     )
 }
 
-private enum class Page { HOME, TELEGRAM, DNS, DPI, PHONE, LOG, ABOUT }
+private enum class Page { HOME, TELEGRAM, DNS, DPI, PHONE, LOG, HELP, ABOUT }
 
 @Composable
 fun App() {
@@ -244,6 +246,7 @@ fun App() {
                 }
                 Page.PHONE -> PhonePage(settings, actions) { page = Page.HOME }
                 Page.LOG -> LogPage(actions) { page = Page.HOME }
+                Page.HELP -> HelpPage { page = Page.HOME }
                 Page.ABOUT -> AboutPage(actions) { page = Page.HOME }
             }
             Spacer(Modifier.height(24.dp))
@@ -332,7 +335,8 @@ private fun Home(
     Group("Сервис")
     NavRow(Icons.Filled.Phone, "Телефон и скорость", "Память, батарея, задержка, прямой путь", active = false, checked = null) { go(Page.PHONE) }
     NavRow(Icons.Filled.List, "Лог", "Что происходит внутри", active = false, checked = null) { go(Page.LOG) }
-    NavRow(Icons.Filled.Info, "О проекте", "GitHub, обновления, поддержать", active = false, checked = null) { go(Page.ABOUT) }
+    NavRow(Icons.Filled.Info, "Справка", "Что делает каждая кнопка", active = false, checked = null) { go(Page.HELP) }
+    NavRow(Icons.Filled.Star, "О проекте", "GitHub, обновления, поддержать", active = false, checked = null) { go(Page.ABOUT) }
 }
 
 // ---------------- Telegram ----------------
@@ -671,6 +675,41 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
     }
 }
 
+// ---------------- Справка ----------------
+
+@Composable
+private fun HelpPage(back: () -> Unit) {
+    PageHeader("Справка", "Что делает каждая страница и кнопка", back)
+    Section("Что такое RT Hub") { Hint(Help.about) }
+    Help.blocks.forEach { b -> HelpBlock(b) }
+}
+
+@Composable
+private fun HelpBlock(b: Help.Block) {
+    var open by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(16.dp)).background(C.card)
+            .border(1.dp, if (open) C.accentBright.copy(alpha = 0.45f) else C.border, RoundedCornerShape(16.dp))
+            .clickable { open = !open }.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(3.dp).height(18.dp).background(C.accentBright, RoundedCornerShape(2.dp)))
+            Spacer(Modifier.width(10.dp))
+            Text(b.title, color = C.text, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Icon(Icons.Filled.KeyboardArrowRight, null, tint = C.muted,
+                modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = if (open) 90f else 0f })
+        }
+        Hint(b.intro)
+        if (open) b.items.forEach { (name, text) ->
+            Column {
+                Text(name, color = C.accentBright, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(text, color = C.text, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+        }
+    }
+}
+
 // ---------------- Телефон и скорость ----------------
 
 private data class AppItem(val pkg: String, val label: String)
@@ -698,6 +737,15 @@ private fun PhonePage(s: Settings, a: Actions, back: () -> Unit) {
             Chip("Освободить место") { PhoneCheck.openStorage(ctx) }
         }
         Hint("Закрывать чужие приложения с Android 14 может только система, поэтому чистим её же средствами — «Обслуживание устройства». Сторонние «ускорители» лишь перезапускают приложения и тратят батарею.")
+    }
+
+    Section("Быстрый доступ") {
+        FlowRow2 {
+            Chip("Плитка в шторку", accent = true) { if (!QuickAccess.addTile(ctx)) a.toast("Добавь вручную: шторка → ✏️ → RT Hub") }
+            Chip("Виджет на экран") { if (!QuickAccess.addWidget(ctx)) a.toast("Добавь вручную: долгое нажатие на экран → Виджеты → RT Hub") }
+            Chip("Виджет-дуги") { if (!QuickAccess.addWidget(ctx, circles = true)) a.toast("Добавь вручную: долгое нажатие на экран → Виджеты → RT Hub") }
+        }
+        Hint("Плитка включает и выключает RT Hub из шторки. Виджет показывает температуру, DPI / TG / DNS и меняет цвет кнопкой ◐.")
     }
 
     Section("Что мешает RT Hub") {
@@ -849,6 +897,10 @@ private fun AboutPage(a: Actions, back: () -> Unit) {
         status = when { r.isFailure -> "Не удалось проверить"; update == null -> "Последняя версия"; else -> "Есть версия ${update?.version}" }
     }
     PageHeader("О проекте", "RT Hub v${BuildConfig.VERSION_NAME} · GPLv3", back)
+    Section("О приложении") {
+        Hint(Help.about)
+        Hint("Автор — Re-Ncon. Исходный код открыт (GPLv3), всё работает на телефоне, без root и без своего сервера.")
+    }
     Section("Ссылки") {
         FlowRow2 {
             Chip("GitHub") { a.open(Updater.REPO_URL) }
@@ -862,8 +914,10 @@ private fun AboutPage(a: Actions, back: () -> Unit) {
         }
         update?.let { u -> BigButton("Скачать ${u.version}") { a.open(u.apkUrl ?: u.pageUrl) } }
     }
-    Section("Движки") {
-        Hint("Telegram — RTWP (WebSocket + Cloudflare). Hosts-списки — GeoHide DNS и dns.malw.link (как в Zapret Manager).")
+    Section("Спасибо") {
+        Hint("ByeDPI — hufrea (GPLv3) · hev-socks5-tunnel — heiher (MIT) · ByeByeDPI — стратегии и тестовые сайты · " +
+            "GeoHideDNS и dns.malw.link — hosts-списки · Zapret Manager — идея и оформление · Flowseal/tg-ws-proxy — идея Telegram через WebSocket. " +
+            "Telegram — движок RTWP.")
     }
 }
 
