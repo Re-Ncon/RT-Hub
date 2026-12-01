@@ -26,7 +26,23 @@ object IpPicker {
     @Volatile var port: Int = 0 // 0 — ByeDPI не запущен, ничего не отбираем
     @Volatile var hosts: List<String> = emptyList()
 
-    fun clear() { verdicts.clear(); synchronized(donors) { donors.clear() }; borrowed.clear() }
+    fun clear() { verdicts.clear(); synchronized(donors) { donors.clear() }; synchronized(cfDonors) { cfDonors.clear() }; borrowed.clear() }
+
+    /**
+     * Рабочие адреса Cloudflare: любой адрес Cloudflare обслуживает любой сайт на Cloudflare (выбор по SNI).
+     * На Tele2 адреса медиа Discord (162.159.x.232) заблокированы по IP, а соседние .233 — нет (01.12.2026).
+     */
+    private val cfDonors = LinkedHashSet<String>()
+    private val CF = listOf("104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "162.159.0.0/16", "188.114.96.0/20",
+        "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "198.41.128.0/17", "173.245.48.0/20",
+        "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "197.234.240.0/22", "131.0.72.0/22").map { c ->
+        val (a, m) = c.split('/'); ipInt(a) to m.toInt()
+    }
+    private fun ipInt(s: String): Int = s.split('.').fold(0) { acc, p -> (acc shl 8) or (p.toIntOrNull() ?: 0) }
+    private fun isCloudflare(ip: String): Boolean {
+        val v = ipInt(ip)
+        return CF.any { (net, m) -> val mask = if (m == 0) 0 else (-1 shl (32 - m)); (v and mask) == (net and mask) }
+    }
 
     /** Рабочие адреса фронтов Google (с других доменов): любой фронт обслуживает любой домен Google. */
     private val donors = LinkedHashSet<String>()
@@ -35,13 +51,15 @@ object IpPicker {
     private fun isGoogle(n: String) = listOf("googleapis.com", "youtube.com", "ytimg.com", "ggpht.com", "google.com", "gstatic.com", "googleusercontent.com")
         .any { n == it || n.endsWith(".$it") }
 
-    private fun borrow(name: String): List<String> {
+    private fun borrow(name: String, cf: Boolean = false): List<String> {
         val now = System.currentTimeMillis()
         borrowed[name]?.let { if (it.second > now) return it.first }
-        var cand = synchronized(donors) { donors.toList() }.take(8)
+        val set = if (cf) cfDonors else donors
+        var cand = synchronized(set) { set.toList() }.take(8)
         if (cand.isEmpty()) {
-            // запаса нет — берём фронты Google по известным доменам (DoH 1.1.1.1)
-            cand = listOf("www.youtube.com", "www.google.com").flatMap { com.rtwp.hub.engine.Doh.resolve(it) }.distinct().take(10)
+            // запаса нет — берём адреса по известным доменам (DoH 1.1.1.1)
+            val seeds = if (cf) listOf("cdn.discordapp.com", "www.cloudflare.com") else listOf("www.youtube.com", "www.google.com")
+            cand = seeds.flatMap { com.rtwp.hub.engine.Doh.resolve(it) }.distinct().take(10)
         }
         if (cand.isEmpty()) return emptyList()
         val futures = cand.map { ip -> ip to pool.submit<Boolean> { DpiTester.helloOk(name, ip, port, CHECK_TIMEOUT) } }
@@ -62,7 +80,7 @@ object IpPicker {
      */
     fun filter(name: String, query: ByteArray, resp: ByteArray): ByteArray {
         val ips = try { DnsCheck.parseA(resp) } catch (_: Exception) { return resp }
-        if (ips.size < 2) return resp
+        if (ips.isEmpty() || (ips.size < 2 && !isCloudflare(ips[0]))) return resp
         val now = System.currentTimeMillis()
         val unknown = ips.filter { (verdicts[it]?.second ?: 0) < now }
         if (unknown.isNotEmpty()) {
@@ -79,6 +97,15 @@ object IpPicker {
             val alt = borrow(name)
             if (alt.isNotEmpty()) {
                 AppLog.i("DNS: $name — все адреса заглушены, отдаю рабочие адреса Google: ${alt.joinToString()}")
+                return com.rtwp.hub.dns.HostsList.answer(query, 1, alt)
+            }
+        }
+        val allCf = ips.all { isCloudflare(it) }
+        if (good.isNotEmpty() && allCf) synchronized(cfDonors) { cfDonors.addAll(good) }
+        if (good.isEmpty() && allCf) {
+            val alt = borrow(name, cf = true)
+            if (alt.isNotEmpty()) {
+                AppLog.i("DNS: $name — адреса Cloudflare заглушены, отдаю рабочие адреса Cloudflare: ${alt.joinToString()}")
                 return com.rtwp.hub.dns.HostsList.answer(query, 1, alt)
             }
         }

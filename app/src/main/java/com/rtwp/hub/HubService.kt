@@ -21,6 +21,7 @@ import com.rtwp.hub.dns.DohClient
 import com.rtwp.hub.dns.HostsList
 import com.rtwp.hub.dpi.ByeDpi
 import com.rtwp.hub.dpi.DpiConfig
+import com.rtwp.hub.dpi.DpiLearn
 import com.rtwp.hub.dpi.IpPicker
 import com.rtwp.hub.dpi.Tun2Socks
 import android.os.ParcelFileDescriptor
@@ -118,7 +119,8 @@ class HubService : VpnService() {
                 AppLog.e("DNS: неверный адрес «$url»: ${e.message}"); null
             }
             if (client != null) {
-                val key = listOf(url, s.dnsEnabled, s.hostsSource, s.ruDns, dpiOn, s.dpiStrategy(), s.dpiHosts.hashCode(), s.dpiDirect, s.dpiBlockQuic)
+                val key = listOf(url, s.dnsEnabled, s.hostsSource, s.ruDns, dpiOn, s.dpiStrategy(), s.dpiHosts.hashCode(), s.dpiDirect, s.dpiLearnReset, s.ytGoogleDns,
+                    if (dpiOn && s.dpiStrategy() == DpiLearn.MARK) DpiLearn.netKey(this) else "")
                     .joinToString("|")
                 val cur = dns
                 if (cur == null) {
@@ -135,6 +137,12 @@ class HubService : VpnService() {
                         "DNS ${dnsTitle(s)}".takeIf { s.dnsEnabled }, "обход DPI".takeIf { dpiRunning }).joinToString(", "))
                 }
                 dns?.ruMode = s.ruDns
+                dns?.let { d ->
+                    d.udpMode = s.dpiUdpMode
+                    d.quicDecoy = s.quicDecoy
+                    d.listHosts = DpiConfig.parseHosts(s.dpiHosts)
+                    d.quicAllow = DpiConfig.parseHosts(s.dpiQuicAllow)
+                }
                 dns?.let { attachHosts(it, if (s.dnsEnabled) s.hostsSource else HostsList.OFF) }
                 scheduleHostsUpdate()
             }
@@ -218,6 +226,7 @@ class HubService : VpnService() {
     }
 
     @Volatile private var dpiRunning = false
+    @Volatile private var learnNet = ""
     private var dpiThread: Thread? = null
     private var hevStarted = false
     private var hevPfd: ParcelFileDescriptor? = null
@@ -289,7 +298,7 @@ class HubService : VpnService() {
             }
         }
         val t = DnsTun(pfd, client, fwd)
-        t.blockQuic = s.dpiBlockQuic
+        t.ytGoogleDns = s.ytGoogleDns
         t.systemDns = systemDns()
         if (!direct) t.start()
         dns = t
@@ -303,7 +312,7 @@ class HubService : VpnService() {
                 Thread.sleep(5000)
                 val d = dns ?: continue
                 val st = try { Tun2Socks.TProxyGetStats() } catch (_: Throwable) { null }
-                AppLog.d("DPI: в туннель ${d.forwarded.get() / 1024} КБ, обратно ${d.returned.get() / 1024} КБ, QUIC отброшено ${d.quicDropped.get()}" +
+                AppLog.d("DPI: в туннель ${d.forwarded.get() / 1024} КБ, обратно ${d.returned.get() / 1024} КБ, QUIC отброшено ${d.quicDropped.get()} (туда ${d.quicOut.get()}п, обратно ${d.quicIn.get()}п, подставных ${d.decoys.get()}), HTTPS-записей спросили ${d.httpsAsked.get()}" +
                     (st?.let { " · hev tx ${it[0]}п/${it[2] / 1024}КБ rx ${it[1]}п/${it[3] / 1024}КБ" } ?: ""))
             }
         }.apply { isDaemon = true; start() }
@@ -314,7 +323,11 @@ class HubService : VpnService() {
         stopDpi()
         val hostsFile = java.io.File(filesDir, "dpi_hosts.txt")
         hostsFile.writeText(DpiConfig.parseHosts(s.dpiHosts).joinToString("\n") + "\n")
-        val args = DpiConfig.buildArgs(s.dpiStrategy(), hostsFile.absolutePath)
+        if (s.dpiLearnReset.isNotEmpty()) { DpiLearn.reset(this, s.dpiLearnReset); s.dpiLearnReset = ""; AppLog.i("Обход DPI: память стратегий сброшена") }
+        val strategy = s.dpiStrategy().let { if (it == DpiLearn.MARK) DpiLearn.build(this) else it }
+        if (s.dpiStrategy() == DpiLearn.MARK) learnNet = DpiLearn.netKey(this)
+        if (s.dpiStrategy() == DpiLearn.MARK) AppLog.i("Обход DPI: самообучение, сеть ${DpiLearn.netKey(this)}, стратегий в цепочке: ${DpiLearn.chain(this).size}")
+        val args = DpiConfig.buildArgs(strategy, hostsFile.absolutePath)
         val th = Thread({
             try {
                 val r = ByeDpi.jniStart(args)
@@ -446,6 +459,10 @@ class HubService : VpnService() {
                 current = network
                 if (prev != null && prev != network) {
                     engine?.onNetworkChanged()
+                    // «Авто»: у каждой сети своя память стратегий — перезапуск ByeDPI с нужной папкой
+                    val s = Settings(this@HubService)
+                    if (dpiRunning && s.dpiStrategy() == DpiLearn.MARK && DpiLearn.netKey(this@HubService, network) != learnNet)
+                        main.post { syncModules() }
                     dns?.let { d ->
                         d.systemDns = systemDns()
                         d.hosts?.let { h -> Thread { h.probe() }.start() }

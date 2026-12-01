@@ -135,6 +135,129 @@ static struct elem_i *cache_add(
 }
 
 
+/*
+ * RT Hub: память стратегий по имени сайта (в дополнение к памяти по IP).
+ * Ключ — точное имя и «база» (две последние метки). Заполняется при срабатывании
+ * авто-режима и при загрузке файлов кэша (-y). После изменений кэш пишется на диск.
+ */
+#define HC_SIZE 2048
+#define HC_PROBE 8
+struct hc_ent {
+    char host[112];
+    uint64_t dp_mask;
+    struct desync_params *dp;
+    int detect;
+    time_t time;
+};
+static struct hc_ent hcache[HC_SIZE];
+
+void dump_cache_files(void);
+
+void host_cache_clear(void)
+{
+    memset(hcache, 0, sizeof(hcache));
+}
+
+static unsigned int hc_hash(const char *s, int n)
+{
+    unsigned int h = 2166136261u;
+    for (int i = 0; i < n; i++) {
+        h = (h ^ (unsigned char)s[i]) * 16777619u;
+    }
+    return h;
+}
+
+static struct hc_ent *hc_slot(const char *s, int n, bool add)
+{
+    if (n <= 0 || n >= (int)sizeof(hcache[0].host)) {
+        return 0;
+    }
+    unsigned int h = hc_hash(s, n);
+    struct hc_ent *old = 0;
+    for (int i = 0; i < HC_PROBE; i++) {
+        struct hc_ent *e = &hcache[(h + i) % HC_SIZE];
+        if (!e->host[0]) {
+            return add ? e : 0;
+        }
+        if (!strncmp(e->host, s, n) && !e->host[n]) {
+            return e;
+        }
+        if (!old || e->time < old->time) old = e;
+    }
+    return add ? old : 0;
+}
+
+static int hc_base(const char *s, int n)
+{
+    int dots = 0;
+    for (int i = n - 1; i > 0; i--) {
+        if (s[i] == '.' && ++dots == 2) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+static void hc_put1(const char *s, int n,
+        uint64_t mask, struct desync_params *dp, int detect, time_t t)
+{
+    struct hc_ent *e = hc_slot(s, n, 1);
+    if (!e) {
+        return;
+    }
+    memcpy(e->host, s, n);
+    e->host[n] = 0;
+    e->dp_mask = mask;
+    e->dp = dp;
+    e->detect = detect;
+    e->time = t;
+}
+
+void host_cache_put(const char *s, int n,
+        uint64_t mask, struct desync_params *dp, int detect, time_t t)
+{
+    if (!s || n <= 1 || !dp) {
+        return;
+    }
+    hc_put1(s, n, mask, dp, detect, t);
+    int b = hc_base(s, n);
+    if (b) {
+        hc_put1(s + b, n - b, mask, dp, detect, t);
+    }
+}
+
+static struct hc_ent *hc_get(const char *s, int n)
+{
+    struct hc_ent *e = hc_slot(s, n, 0);
+    if (!e) {
+        int b = hc_base(s, n);
+        if (b) e = hc_slot(s + b, n - b, 0);
+    }
+    if (!e || !e->dp) {
+        return 0;
+    }
+    if (e->dp->cache_ttl && time(0) > e->time + e->dp->cache_ttl) {
+        return 0;
+    }
+    return e;
+}
+
+static void rthub_learned(struct eval *lav, struct elem_i *cache)
+{
+    const char *h = lav->host ? lav->host : cache->extra;
+    int hl = lav->host ? lav->host_len : (int)cache->extra_len;
+    host_cache_put(h, hl, cache->dp_mask, cache->dp, cache->detect, time(0));
+    LOG(LOG_E, "learn: %.*s -> group %d\n", h ? hl : 1, h ? h : "-", cache->dp->id);
+
+    static time_t last;
+    time_t t = time(0);
+    if (t - last >= 2) {
+        last = t;
+        dump_cache_files();
+    }
+}
+
+
 static int on_socks_recv(struct poolhd *pool, struct eval *val, int t)
 {
     struct s5_req r = { 0 };
@@ -386,14 +509,16 @@ int on_trigger(int type, struct poolhd *pool, struct eval *val, bool client_aliv
         cache->dp_mask = 0;
         cache->detect = 0;
         cache->dp = params.dp;
+        rthub_learned(lav, cache);
         return -1;
     }
     LOG(LOG_S, "save: ip=%s, id=%d\n", straddr(val->addr).s, next->id);
-    
+
     cache->dp_mask |= lav->dp_mask;
     cache->detect = lav->detect;
     cache->dp = dp;
-    
+    rthub_learned(lav, cache);
+
     if (!(next->auto_level & AUTO_NORECONN) && can_reconn) {
         return reconnect(pool, val);
     }
@@ -650,6 +775,19 @@ int connect_hook(struct poolhd *pool, struct eval *val,
 
 static int setup_conn(struct eval *client, const char *buffer, ssize_t n)
 {
+    /* RT Hub: адрес ещё не встречался — берём то, что выучили для этого сайта */
+    if (!client->detect && client->recv_count == n && !cache_get(&client->pair->addr)) {
+        char *host = 0;
+        int len = parse_tls(buffer, n, &host);
+        if (!len) len = parse_http(buffer, n, &host, 0);
+        struct hc_ent *h = len > 0 ? hc_get(host, len) : 0;
+        if (h) {
+            client->dp_mask |= h->dp_mask;
+            client->detect = h->detect;
+            client->dp = h->dp;
+            LOG(LOG_E, "site cache: %.*s -> group %d\n", len, host, h->dp->id);
+        }
+    }
     struct desync_params *dp = find_dp(client, buffer, n, &client->pair->addr);
     if (!dp) {
         LOG(LOG_E, "drop connection\n");

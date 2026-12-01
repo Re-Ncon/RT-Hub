@@ -5,6 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#include <time.h>
+
+/* RT Hub: память по имени сайта (extend.c) */
+void host_cache_put(const char *s, int n,
+        uint64_t mask, struct desync_params *dp, int detect, time_t t);
 
 
 static int bit_cmp(const struct elem *p, const struct elem *q)
@@ -236,6 +241,7 @@ void load_cache(struct mphdr *hdr, FILE *in, struct desync_params *dp)
         if (e->extra_len > 1) {
             e->extra = malloc(e->extra_len + 1);
             memcpy(e->extra, host, e->extra_len + 1);
+            host_cache_put(host, e->extra_len, 0, dp, 0, cache_time);
         }
     }
 }

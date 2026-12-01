@@ -58,16 +58,37 @@ class Settings(ctx: Context) {
         set(v) = p.edit().putString("dpi_preset", v).apply()
 
     var dpiCustom: String
-        get() = p.getString("dpi_custom", null) ?: DpiConfig.byId(DpiConfig.DEFAULT)!!.args
+        get() = p.getString("dpi_custom", null) ?: DpiConfig.byId("standard")!!.args
         set(v) = p.edit().putString("dpi_custom", v).apply()
 
     var dpiHosts: String
         get() = p.getString("dpi_hosts", null) ?: DpiConfig.defaultHosts
         set(v) = p.edit().putString("dpi_hosts", v).apply()
 
-    var dpiBlockQuic: Boolean
-        get() = p.getBoolean("dpi_block_quic", false)
-        set(v) = p.edit().putBoolean("dpi_block_quic", v).apply()
+    /** Сеть, память которой сбросить при следующем запуске ByeDPI (пока он работает, сам пишет её обратно). */
+    var dpiLearnReset: String
+        get() = p.getString("dpi_learn_reset", "") ?: ""
+        set(v) = p.edit().putString("dpi_learn_reset", v).commit().let { }
+
+    /** Правило UDP для сайтов из списка: pass / quic / udp (DnsTun.UDP_*). */
+    var dpiUdpMode: String
+        get() = p.getString("dpi_udp_mode", com.rtwp.hub.dns.DnsTun.UDP_QUIC) ?: com.rtwp.hub.dns.DnsTun.UDP_QUIC
+        set(v) = p.edit().putString("dpi_udp_mode", v).apply()
+
+    /** Исключения из правила UDP: этим сайтам QUIC можно (YouTube на Tele2 работает только по QUIC). */
+    var dpiQuicAllow: String
+        get() = p.getString("dpi_quic_allow", null) ?: DEFAULT_QUIC_ALLOW
+        set(v) = p.edit().putString("dpi_quic_allow", v).apply()
+
+    /** Подставной первый пакет QUIC с безобидным именем (обход блокировки QUIC по SNI). */
+    var quicDecoy: Boolean
+        get() = p.getBoolean("quic_decoy", true)
+        set(v) = p.edit().putBoolean("quic_decoy", v).apply()
+
+    /** YouTube резолвить через DNS Google (адреса ближайших серверов Google, без подмены). */
+    var ytGoogleDns: Boolean
+        get() = p.getBoolean("yt_google_dns", true)
+        set(v) = p.edit().putBoolean("yt_google_dns", v).apply()
 
     /** Отладка: tun напрямую в hev, без нашего DNS. */
     var dpiDirect: Boolean
@@ -105,5 +126,6 @@ class Settings(ctx: Context) {
 
     companion object {
         fun newSecret(): String = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHex()
+        const val DEFAULT_QUIC_ALLOW = "youtube.com\ngooglevideo.com\nyoutubei.googleapis.com\nytimg.com\nggpht.com\nyoutu.be"
     }
 }

@@ -110,6 +110,33 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         setContent { HubTheme { App() } }
+        labFromIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        labFromIntent(intent)
+    }
+
+    /** Лаборатория стратегий для отладки через adb (см. DpiTester.lab). */
+    private fun labFromIntent(i: Intent?) {
+        if (i?.getBooleanExtra("hub_start", false) == true) { i.removeExtra("hub_start"); HubService.apply(this) }
+        i?.getStringExtra("quic_sni")?.let { q -> i.removeExtra("quic_sni")
+            val p = q.split('|')
+            com.rtwp.hub.dpi.QuicProbe.experiment(p[0], p[1].split(','), p.getOrElse(2) { "1200" }.split(',').map { it.toInt() })
+        }
+        i?.getStringExtra("quic_var")?.let { q -> i.removeExtra("quic_var")
+            val p = q.split('|'); com.rtwp.hub.dpi.QuicProbe.variants(p[0], p[1])
+        }
+        i?.getStringExtra("quic_probe")?.let { q -> i.removeExtra("quic_probe"); com.rtwp.hub.dpi.DpiTester.quicProbe(q.split(',')) }
+        val s = i?.getStringExtra("lab_s") ?: return
+        val h = i.getStringExtra("lab_h") ?: return
+        i.removeExtra("lab_s")
+        com.rtwp.hub.dpi.DpiTester.logCerts = i.getBooleanExtra("lab_cert", false)
+        com.rtwp.hub.dpi.DpiTester.lab(this,
+            s.split(';').map { it.trim() }.filter { it.isNotEmpty() },
+            h.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            i.getIntExtra("lab_n", 1))
     }
 }
 
@@ -486,9 +513,36 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
             on, onToggle
         )
         Hint("Остальные сайты идут как обычно, без приёмов обхода: на Tele2 лишние приёмы «замораживают» соединения. Telegram и DNS-модуль продолжают работать.")
-        var quic by remember { mutableStateOf(s.dpiBlockQuic) }
-        ToggleRow("Блокировать QUIC", "Обычно выключено: на Tele2 приложение YouTube работает как раз по QUIC (по TCP его режут). Включай, только если на твоём операторе режут QUIC", quic) {
-            quic = it; s.dpiBlockQuic = it; a.changed()
+        var yg by remember { mutableStateOf(s.ytGoogleDns) }
+        ToggleRow("YouTube через DNS Google", "Адреса YouTube спрашиваем у dns.google — ближайшие серверы Google, без подмены", yg) {
+            yg = it; s.ytGoogleDns = it; a.changed()
+        }
+    }
+
+    Section("UDP для сайтов из списка") {
+        var mode by remember { mutableStateOf(s.dpiUdpMode) }
+        Options(listOf(
+            com.rtwp.hub.dns.DnsTun.UDP_PASS to "Пропускать",
+            com.rtwp.hub.dns.DnsTun.UDP_QUIC to "Закрыть QUIC",
+            com.rtwp.hub.dns.DnsTun.UDP_ALL to "Закрыть весь UDP",
+        ), mode) { mode = it; s.dpiUdpMode = it; a.changed() }
+        Hint("Как правило в прокси-клиентах: для сайтов из списка закрываем QUIC (или весь UDP), и приложение сразу идёт по TCP, где работает обход. Если QUIC к серверу не отвечает 2 с, он закрывается сам на 10 минут — для любых сайтов.")
+        var decoy by remember { mutableStateOf(s.quicDecoy) }
+        ToggleRow("Подставной первый пакет QUIC", "Перед каждым новым QUIC-соединением шлём такой же пакет с именем www.google.com — ТСПУ пропускает поток. Против блокировки QUIC по имени сайта (Tele2)", decoy) {
+            decoy = it; s.quicDecoy = it; a.changed()
+        }
+        var allow by remember { mutableStateOf(s.dpiQuicAllow) }
+        Text("QUIC разрешён (исключения)", color = C.muted, fontSize = 12.sp)
+        OutlinedTextField(
+            value = allow, onValueChange = { allow = it }, minLines = 3, maxLines = 8,
+            textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = C.text),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = C.accent, unfocusedBorderColor = C.border, cursorColor = C.accent),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Hint("YouTube на Tele2 работает только по QUIC: по TCP кэш-серверы видео недоступны.")
+        FlowRow2 {
+            Chip("Сохранить", accent = true) { s.dpiQuicAllow = allow; a.changed(); a.toast("Исключения сохранены") }
+            Chip("По умолчанию") { allow = Settings.DEFAULT_QUIC_ALLOW; s.dpiQuicAllow = allow; a.changed() }
         }
     }
 
@@ -544,7 +598,34 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
             Field(custom, "Параметры ByeDPI (\$HOSTS — файл списка)") { custom = it; s.dpiCustom = it }
             FlowRow2 {
                 Chip("Применить", accent = true) { a.changed() }
-                Chip("Взять из «Стандарт»") { custom = DpiConfig.presets.first().args; s.dpiCustom = custom }
+                Chip("Взять из «Стандарт»") { custom = DpiConfig.byId("standard")!!.args; s.dpiCustom = custom }
+            }
+        }
+    }
+
+    if (preset == "auto") Section("Что выучено") {
+        val ctx = LocalContext.current
+        var tick by remember { mutableIntStateOf(0) }
+        val net = remember(tick) { com.rtwp.hub.dpi.DpiLearn.netKey(ctx) }
+        val items = remember(tick) { com.rtwp.hub.dpi.DpiLearn.learned(ctx, net) }
+        LaunchedEffect(st.dpi) { while (st.dpi) { delay(5000); tick++ } }
+        Hint("Сеть: $net. Здесь сайты, для которых первая стратегия не сработала и нашлась другая. Память своя у каждой сети, живёт 3 дня.")
+        if (items.isEmpty()) Text("Пока ничего — значит, первая стратегия подходит всем сайтам", color = C.muted, fontSize = 12.sp)
+        items.take(40).forEach { l ->
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.card2)
+                    .border(1.dp, C.border, RoundedCornerShape(12.dp)).padding(10.dp)
+            ) {
+                Text(l.host.ifEmpty { l.ip }, color = C.text, fontWeight = FontWeight.SemiBold)
+                Text(if (l.host.isEmpty()) "" else l.ip, color = C.muted, fontSize = 11.sp)
+                Text(l.strategy, color = C.muted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 2)
+            }
+        }
+        FlowRow2 {
+            Chip("Обновить") { tick++ }
+            Chip("Сбросить для этой сети") {
+                if (st.dpi) { s.dpiLearnReset = net } else com.rtwp.hub.dpi.DpiLearn.reset(ctx, net)
+                a.changed(); tick++; a.toast("Память стратегий сброшена")
             }
         }
     }

@@ -1359,6 +1359,23 @@ void dump_all_cache(void)
 }
 
 
+/* RT Hub: записать файлы кэша без лишних логов (вызывается при каждом обучении) */
+void dump_cache_files(void)
+{
+    for (struct desync_params *dp = params.dp; dp; dp = dp->next) {
+        if (!dp->cache_file || !strcmp(dp->cache_file, "-")) {
+            continue;
+        }
+        FILE *f = fopen(dp->cache_file, "w");
+        if (!f) {
+            continue;
+        }
+        dump_cache(params.mempool, f, dp);
+        fclose(f);
+    }
+}
+
+
 int init(void)
 {
     if (!params.def_ttl) {

@@ -16,6 +16,7 @@
 extern int server_fd;
 extern int optreset;
 int byedpi_main(int argc, char **argv);
+void host_cache_clear(void);
 
 static struct params defaults;
 static int defaults_saved = 0;
@@ -81,6 +82,7 @@ Java_com_rtwp_hub_dpi_ByeDpi_jniStart(JNIEnv *env, jclass cls, jobjectArray args
         (*env)->ReleaseStringUTFChars(env, s, c);
         (*env)->DeleteLocalRef(env, s);
     }
+    host_cache_clear();
     optind = 1;
     optreset = 1;
     server_fd = -1;

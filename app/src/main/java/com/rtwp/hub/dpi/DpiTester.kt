@@ -181,6 +181,113 @@ object DpiTester {
         }
     }
 
+    /**
+     * Лаборатория (запуск через adb): каждая стратегия × каждый сайт, результат по сайтам в лог.
+     * am start -n com.rtwp.hub/.MainActivity --es lab_s "стратегия1;стратегия2" --es lab_h "host1,host2"
+     */
+    @Volatile var logCerts = false
+
+    fun lab(ctx: Context, strategies: List<String>, hosts: List<String>, reps: Int = 1) {
+        if (_state.value.running) return
+        Thread({
+            val wasDpi = HubService.state.value.dpi
+            _state.value = State(running = true, count = strategies.size, siteSet = "lab", message = "Лаборатория…")
+            try {
+                HubService.testing = true
+                if (wasDpi) {
+                    HubService.apply(ctx)
+                    val until = System.currentTimeMillis() + 8000
+                    while (HubService.state.value.dpi && System.currentTimeMillis() < until) Thread.sleep(200)
+                }
+                // «host@ip» — проверить имя на заданном адресе
+                val ips = hosts.associateWith { if ('@' in it) it.substringAfter('@') else Doh.resolve(it).firstOrNull() }
+                val sites = hosts.filter { ips[it] != null }
+                AppLog.i("LAB: ${strategies.size} стратегий × ${sites.size} сайтов; адреса: " + sites.joinToString { "$it=${ips[it]}" })
+                val pool = Executors.newFixedThreadPool(8)
+                try {
+                    for ((i, args) in strategies.withIndex()) {
+                        val argv = (listOf("ciadpi", "-i", "127.0.0.1", "-p", TEST_PORT.toString()) +
+                            args.split(Regex("\\s+")).filter { it.isNotEmpty() }).toTypedArray()
+                        val th = Thread({ try { ByeDpi.jniStart(argv) } catch (_: Throwable) {} }, "byedpi-lab").apply { isDaemon = true; start() }
+                        try {
+                            if (!waitPort(th)) { AppLog.e("LAB #${i + 1} [$args]: ByeDPI не запустился"); continue }
+                            // сайт × повтор; итог по сайту — сколько раз прошли оба теста (ClientHello как у Chrome и GET)
+                            val jobs = sites.flatMap { s -> (1..reps).map { s to pool.submit<Boolean> {
+                                val h = s.substringBefore('@')
+                                bigHello(h, ips[s]!!) && fullGet(h, ips[s]!!)
+                            } } }
+                            val ok = jobs.groupBy({ it.first }) { (_, f) -> try { f.get(TIMEOUT * 6L, TimeUnit.MILLISECONDS) } catch (_: Exception) { false } }
+                                .mapValues { e -> e.value.count { it } }
+                            AppLog.i("LAB #${i + 1} [$args]: ${ok.values.sum()}/${sites.size * reps} · " +
+                                sites.joinToString(" ") { "$it=${ok[it]}" })
+                        } finally {
+                            try { ByeDpi.jniStop() } catch (_: Throwable) {}
+                            th.join(3000)
+                        }
+                    }
+                } finally { pool.shutdownNow() }
+                AppLog.i("LAB: готово")
+            } catch (e: Exception) {
+                AppLog.e("LAB: ${e.message}")
+            } finally {
+                _state.value = _state.value.copy(running = false, message = "Лаборатория: готово")
+                HubService.testing = false
+                if (wasDpi) HubService.apply(ctx)
+            }
+        }, "dpi-lab").apply { isDaemon = true; start() }
+    }
+
+    /**
+     * Зонд QUIC: пакет с неизвестной версией — сервер QUIC обязан ответить Version Negotiation.
+     * Напрямую (приложение вне VPN) и через SOCKS5 UDP ByeDPI (порт сервиса), если он запущен.
+     */
+    fun quicProbe(hosts: List<String>) {
+        Thread({
+            for (h in hosts) {
+                val ip = Doh.resolve(h).firstOrNull() ?: continue
+                val pkt = ByteArray(1200).also {
+                    it[0] = 0xC0.toByte(); it[1] = 0x1a; it[2] = 0x2a; it[3] = 0x3a; it[4] = 0x4a
+                    it[5] = 8
+                    for (i in 6 until 14) it[i] = rnd.nextInt().toByte()
+                    it[14] = 0
+                }
+                val direct = try {
+                    java.net.DatagramSocket().use { s ->
+                        s.soTimeout = 2000
+                        s.send(java.net.DatagramPacket(pkt, pkt.size, java.net.InetAddress.getByName(ip), 443))
+                        val r = java.net.DatagramPacket(ByteArray(1500), 1500); s.receive(r); "ответ ${r.length} Б"
+                    }
+                } catch (e: Exception) { "нет (${e.javaClass.simpleName})" }
+                val viaSocks = try { socksUdp(ip, pkt) } catch (e: Exception) { "нет (${e.message})" }
+                AppLog.i("QUIC-зонд $h ($ip): напрямую — $direct; через ByeDPI — $viaSocks")
+            }
+        }, "quic-probe").apply { isDaemon = true; start() }
+    }
+
+    private fun socksUdp(ip: String, pkt: ByteArray): String {
+        Socket().use { tcp ->
+            tcp.soTimeout = 2000
+            tcp.connect(InetSocketAddress("127.0.0.1", DpiConfig.PORT), 1000)
+            val o = tcp.getOutputStream(); val i = tcp.getInputStream()
+            o.write(byteArrayOf(5, 1, 0)); i.read(ByteArray(2))
+            o.write(byteArrayOf(5, 3, 0, 1, 0, 0, 0, 0, 0, 0))
+            val rep = ByteArray(10); var got = 0
+            while (got < 10) { val n = i.read(rep, got, 10 - got); if (n < 0) break; got += n }
+            if (rep[1].toInt() != 0) return "SOCKS отказ ${rep[1]}"
+            val relayIp = java.net.InetAddress.getByAddress(rep.copyOfRange(4, 8)).let { if (it.isAnyLocalAddress) java.net.InetAddress.getByName("127.0.0.1") else it }
+            val relayPort = ((rep[8].toInt() and 0xFF) shl 8) or (rep[9].toInt() and 0xFF)
+            val a = java.net.InetAddress.getByName(ip).address
+            val hdr = byteArrayOf(0, 0, 0, 1) + a + byteArrayOf(1, 0xBB.toByte())
+            java.net.DatagramSocket().use { u ->
+                u.soTimeout = 2000
+                val d = hdr + pkt
+                u.send(java.net.DatagramPacket(d, d.size, relayIp, relayPort))
+                val r = java.net.DatagramPacket(ByteArray(1600), 1600); u.receive(r)
+                return "ответ ${r.length - 10} Б"
+            }
+        }
+    }
+
     private fun testStrategy(args: String, sites: List<String>, ips: Map<String, String?>, pool: java.util.concurrent.ExecutorService): Int {
         val argv = (listOf("ciadpi", "-i", "127.0.0.1", "-p", TEST_PORT.toString()) +
             args.split(Regex("\\s+")).filter { it.isNotEmpty() }).toTypedArray()
@@ -278,6 +385,10 @@ object DpiTester {
             val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, 443, true) as SSLSocket
             ssl.use {
                 it.startHandshake()
+                if (logCerts) try {
+                    val c = it.session.peerCertificates[0] as java.security.cert.X509Certificate
+                    AppLog.i("CERT $host: " + (c.subjectAlternativeNames?.mapNotNull { n -> n[1] as? String }?.joinToString(" ") ?: "-"))
+                } catch (_: Exception) {}
                 it.outputStream.write(
                     "GET / HTTP/1.1\r\nHost: $host\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n".toByteArray()
                 )

@@ -35,3 +35,9 @@
 -d1+s -f-1 -t6 -Qorig -r1+s -a1
 -s1 -o1 -r1+s -r10+s -m1 -a1
 -n www.google.com -Qr -f1+s -t4 -d2+s -r1+sm -a1
+# Мелкая нарезка ClientHello на сотни TLS-записей + фейк (01.12.2026: открывает youtubei по TCP на Tele2)
+-r 1:400:3 -f-1 -t8
+-r 1:300:3 -f-1 -t8
+-r 1:200:4 -f-1 -t8
+-r 1:400:3 -f-1 -t8 -o1
+-r 1:400:3 -o1

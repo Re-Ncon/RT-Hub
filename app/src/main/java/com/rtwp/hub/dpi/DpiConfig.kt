@@ -6,9 +6,15 @@ data class DpiPreset(val id: String, val title: String, val note: String, val ar
 object DpiConfig {
     const val PORT = 11080
     const val CUSTOM = "custom"
-    const val DEFAULT = "standard"
+    const val DEFAULT = "auto"
 
     val presets = listOf(
+        DpiPreset(
+            "auto", "Авто",
+            "Самообучение: цепочка лучших стратегий из подбора. Если сайт не ответил или соединение замерло — " +
+                "сразу пробуем следующую и запоминаем удачную для сайта и сети (оператор / Wi-Fi)",
+            DpiLearn.MARK
+        ),
         DpiPreset(
             "standard", "Стандарт",
             "disorder + разрез TLS-записи; если не помогло — fake. UDP (QUIC, звонки Discord) — 1 фейковый пакет",
