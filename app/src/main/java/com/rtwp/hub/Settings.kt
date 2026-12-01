@@ -98,6 +98,14 @@ class Settings(ctx: Context) {
         get() = p.getBoolean("direct_lan", true)
         set(v) = p.edit().putBoolean("direct_lan", v).apply()
 
+    /**
+     * Не давать процессору засыпать (wake lock). По умолчанию выключено: из-за него Samsung помечает
+     * приложение «энергоёмким», а сеть и так будит телефон при входящих данных (в Doze wake lock игнорируется).
+     */
+    var keepAwake: Boolean
+        get() = p.getBoolean("keep_awake", false)
+        set(v) = p.edit().putBoolean("keep_awake", v).apply()
+
     /** Разрешить отладочные команды через intent (adb). По умолчанию выключено. */
     var adbLab: Boolean
         get() = p.getBoolean("adb_lab", false)

@@ -748,6 +748,13 @@ private fun PhonePage(s: Settings, a: Actions, back: () -> Unit) {
         Hint("Плитка включает и выключает RT Hub из шторки. Виджет показывает температуру, DPI / TG / DNS и меняет цвет кнопкой ◐.")
     }
 
+    Section("Батарея") {
+        var awake by remember { mutableStateOf(s.keepAwake) }
+        ToggleRow("Не давать телефону засыпать", "Обычно выключено: так RT Hub почти не тратит батарею. Включай, только если в фоне отваливается Telegram — расход заметно вырастет", awake) {
+            awake = it; s.keepAwake = it; a.changed()
+        }
+    }
+
     Section("Что мешает RT Hub") {
         var any = false
         if (snap.batteryOptimized) {

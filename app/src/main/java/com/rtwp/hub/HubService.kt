@@ -178,7 +178,7 @@ class HubService : VpnService() {
             return
         }
         updateNotification(st)
-        acquireWakeLock()
+        if (Settings(this).keepAwake) acquireWakeLock() else releaseWakeLock()
         watchNetwork()
     }
 
@@ -364,9 +364,13 @@ class HubService : VpnService() {
 
     private fun startDpiStats() {
         Thread {
+            var last = -1L
             while (dpiRunning) {
-                Thread.sleep(5000)
+                Thread.sleep(30_000)   // раз в 30 с и только если что-то изменилось — меньше будим процессор
                 val d = dns ?: continue
+                val now = d.forwarded.get() + d.returned.get()
+                if (now == last) continue
+                last = now
                 val st = try { Tun2Socks.TProxyGetStats() } catch (_: Throwable) { null }
                 AppLog.d("DPI: в туннель ${d.forwarded.get() / 1024} КБ, обратно ${d.returned.get() / 1024} КБ, QUIC отброшено ${d.quicDropped.get()} (туда ${d.quicOut.get()}п, обратно ${d.quicIn.get()}п, подставных ${d.decoys.get()}), HTTPS-записей спросили ${d.httpsAsked.get()}" +
                     (st?.let { " · hev tx ${it[0]}п/${it[2] / 1024}КБ rx ${it[1]}п/${it[3] / 1024}КБ" } ?: ""))
@@ -492,6 +496,11 @@ class HubService : VpnService() {
 
     private fun updateNotification(st: State) {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(st))
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
     }
 
     private fun acquireWakeLock() {

@@ -17,10 +17,18 @@ class HubTileService : TileService() {
     override fun onStartListening() = refresh()
 
     override fun onClick() {
-        if (HubService.state.value.running) {
-            HubService.stop(this)
-        } else if (!Toggle.start(this)) {
-            // нужно разрешение на VPN или не выбран ни один модуль — открываем приложение
+        val running = HubService.state.value.running
+        com.rtwp.hub.engine.AppLog.i("Плитка: нажатие (${if (running) "выключаю" else "включаю"})")
+        try {
+            if (running) {
+                HubService.stop(this)
+            } else if (!Toggle.start(this)) {
+                // нужно разрешение на VPN или не выбран ни один модуль — открываем приложение
+                openApp()
+            }
+        } catch (e: Exception) {
+            // Android может не дать запустить сервис из фона — тогда открываем приложение
+            com.rtwp.hub.engine.AppLog.e("Плитка: ${e.javaClass.simpleName}: ${e.message}")
             openApp()
         }
         Handler(Looper.getMainLooper()).postDelayed({ refresh() }, 1200)

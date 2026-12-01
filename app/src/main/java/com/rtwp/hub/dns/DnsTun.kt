@@ -229,7 +229,7 @@ class DnsTun(
         val pf = StructPollfd().apply { fd = f.fileDescriptor; events = OsConstants.POLLIN.toShort() }
         while (running) {
             try {
-                if (Os.poll(arrayOf(pf), 500) <= 0) continue
+                if (Os.poll(arrayOf(pf), 2000) <= 0) continue
                 val n = input.read(buf)
                 if (n <= 0) continue
                 sawReply(buf, n)
@@ -248,8 +248,8 @@ class DnsTun(
         val pfdPoll = StructPollfd().apply { fd = pfd.fileDescriptor; events = OsConstants.POLLIN.toShort() }
         while (running) {
             try {
-                // poll с таймаутом, чтобы поток завершался после stop()
-                if (Os.poll(arrayOf(pfdPoll), 500) <= 0) continue
+                // poll с таймаутом, чтобы поток завершался после stop(); 2 с — реже будим процессор
+                if (Os.poll(arrayOf(pfdPoll), 2000) <= 0) continue
                 val n = input.read(buf)
                 if (n <= 0) continue
                 if (!handleDns(buf, n) && fwdOut != null) {
