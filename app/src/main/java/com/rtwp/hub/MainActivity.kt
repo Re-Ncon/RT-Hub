@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -173,7 +174,7 @@ fun HubTheme(content: @Composable () -> Unit) {
     )
 }
 
-private enum class Page { HOME, TELEGRAM, DNS, DPI, LOG, ABOUT }
+private enum class Page { HOME, TELEGRAM, DNS, DPI, PHONE, LOG, ABOUT }
 
 @Composable
 fun App() {
@@ -241,6 +242,7 @@ fun App() {
                 Page.DPI -> DpiPage(st, dpiOn, settings, actions, { page = Page.HOME }) {
                     dpiOn = it; settings.dpiEnabled = it; actions.changed()
                 }
+                Page.PHONE -> PhonePage(settings, actions) { page = Page.HOME }
                 Page.LOG -> LogPage(actions) { page = Page.HOME }
                 Page.ABOUT -> AboutPage(actions) { page = Page.HOME }
             }
@@ -328,6 +330,7 @@ private fun Home(
         active = st.dns, checked = dnsOn, onCheck = onDns) { go(Page.DNS) }
 
     Group("Сервис")
+    NavRow(Icons.Filled.Phone, "Телефон и скорость", "Память, батарея, задержка, прямой путь", active = false, checked = null) { go(Page.PHONE) }
     NavRow(Icons.Filled.List, "Лог", "Что происходит внутри", active = false, checked = null) { go(Page.LOG) }
     NavRow(Icons.Filled.Info, "О проекте", "GitHub, обновления, поддержать", active = false, checked = null) { go(Page.ABOUT) }
 }
@@ -665,6 +668,144 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
             Chip("Сохранить и применить", accent = true) { s.dpiHosts = hosts; a.changed(); a.toast("Список сохранён") }
             Chip("Вернуть стандартный") { hosts = DpiConfig.defaultHosts; s.dpiHosts = hosts; a.changed() }
         }
+    }
+}
+
+// ---------------- Телефон и скорость ----------------
+
+private data class AppItem(val pkg: String, val label: String)
+
+@Composable
+private fun PhonePage(s: Settings, a: Actions, back: () -> Unit) {
+    val ctx = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    val snap = remember(tick) { PhoneCheck.snapshot(ctx) }
+    LaunchedEffect(Unit) { while (true) { delay(3000); tick++ } }
+    fun gb(b: Long) = String.format(Locale.US, "%.1f", b / 1_073_741_824.0)
+
+    PageHeader("Телефон и скорость", "Состояние, очистка памяти, прямой путь", back)
+
+    Section("Состояние") {
+        InfoRow("Память", "свободно ${gb(snap.ramFree)} из ${gb(snap.ramTotal)} ГБ", if (snap.ramLow || snap.ramFree * 10 < snap.ramTotal) C.warn else null)
+        InfoRow("Хранилище", "свободно ${gb(snap.diskFree)} из ${gb(snap.diskTotal)} ГБ", if (snap.diskFree * 10 < snap.diskTotal) C.warn else null)
+        InfoRow("Батарея", "${snap.battery}% · ${String.format(Locale.US, "%.1f", snap.tempC)} °C" + if (snap.charging) " · заряжается" else "",
+            if (snap.tempC >= 42f) C.warn else null)
+        InfoRow("Нагрев", PhoneCheck.thermalText(snap.thermal), if (snap.thermal >= 3) C.warn else null)
+        InfoRow("Сеть", snap.network, null)
+        FlowRow2 {
+            Chip("Очистить память", accent = true) { if (!PhoneCheck.openRamCleaner(ctx)) a.toast("Не нашёл, где чистить память") }
+            Chip("Оптимизировать") { if (!PhoneCheck.openOptimize(ctx)) a.toast("Не нашёл оптимизацию") }
+            Chip("Освободить место") { PhoneCheck.openStorage(ctx) }
+        }
+        Hint("Закрывать чужие приложения с Android 14 может только система, поэтому чистим её же средствами — «Обслуживание устройства». Сторонние «ускорители» лишь перезапускают приложения и тратят батарею.")
+    }
+
+    Section("Что мешает RT Hub") {
+        var any = false
+        if (snap.batteryOptimized) {
+            any = true
+            IssueRow("Оптимизация батареи", "Android может выгрузить RT Hub в фоне — пропадут обход и Telegram") { PhoneCheck.openBatteryOptimization(ctx) }
+        }
+        if (snap.powerSave) {
+            any = true
+            IssueRow("Экономия энергии", "Режет работу в фоне и скорость сети") { PhoneCheck.openPowerSave(ctx) }
+        }
+        if (snap.dataSaver) {
+            any = true
+            IssueRow("Экономия трафика", "Фоновый трафик ограничен — VPN может тормозить") { PhoneCheck.openDataSaver(ctx) }
+        }
+        if (!snap.privateDns.isNullOrEmpty()) {
+            any = true
+            IssueRow("Частный DNS: ${snap.privateDns}", "Перекрывает DNS RT Hub — поставь «Выкл» или «Автоматически»") { PhoneCheck.openPrivateDns(ctx) }
+        }
+        if (!any) Text("✅ Всё в порядке", color = C.green, fontWeight = FontWeight.SemiBold)
+    }
+
+    Section("Задержка до сервисов") {
+        var pings by remember { mutableStateOf<List<PhoneCheck.Ping>>(emptyList()) }
+        var busy by remember { mutableStateOf(false) }
+        BigButton(if (busy) "Меряю…" else "Проверить задержку", secondary = true, enabled = !busy) {
+            busy = true
+            Thread { try { pings = PhoneCheck.pings() } finally { busy = false } }.start()
+        }
+        pings.forEach { p ->
+            val tg = p.name == "Telegram" && p.ms == null
+            InfoRow(p.name, p.ms?.let { "$it мс" } ?: if (tg) "закрыт — RT Hub ходит в обход" else "нет ответа",
+                when { tg -> C.warn; p.ms == null -> C.red; p.ms > 150 -> C.warn; else -> null })
+        }
+        Hint("Время соединения с сервером напрямую, без обхода, — показывает качество сети. До 60 мс — отлично, больше 150 — сеть медленная или перегружена.")
+    }
+
+    Section("Прямой путь") {
+        var mode by remember { mutableStateOf(s.directMode) }
+        var chosen by remember { mutableStateOf(s.directApps) }
+        var lan by remember { mutableStateOf(s.directLan) }
+        Hint("Как ускорение соединений в роутере (flow offloading): то, чему обход не нужен, вообще не заходит в VPN и идёт напрямую — меньше задержка и расход батареи. Минус: такие приложения остаются без обхода и без DNS RT Hub.")
+        Options(listOf("all" to "Все через RT Hub", "only" to "Только выбранные", "except" to "Все, кроме выбранных"), mode) {
+            mode = it; s.directMode = it; a.changed()
+        }
+        Hint(when (mode) {
+            "only" -> "Через RT Hub идут только отмеченные приложения (YouTube, Discord, браузер, ИИ…), остальные — напрямую. Пока ничего не отмечено — работают все."
+            "except" -> "Отмеченные приложения (банки, игры, российские сервисы) идут напрямую, остальные — через RT Hub."
+            else -> "Весь трафик телефона идёт через RT Hub. Обход всё равно применяется только к сайтам из списка."
+        })
+        ToggleRow("Домашняя и локальная сеть напрямую",
+            if (android.os.Build.VERSION.SDK_INT >= 33) "Роутер, принтер, ТВ, 192.168.x, 10.x — мимо VPN" else "Нужен Android 13+", lan) {
+            lan = it; s.directLan = it; a.changed()
+        }
+        if (mode != "all") {
+            val apps by androidx.compose.runtime.produceState(emptyList<AppItem>()) {
+                value = withContext(Dispatchers.IO) {
+                    val pm = ctx.packageManager
+                    pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                        .map { AppItem(it.activityInfo.packageName, it.loadLabel(pm).toString()) }
+                        .distinctBy { it.pkg }.filter { it.pkg != ctx.packageName }.sortedBy { it.label.lowercase() }
+                }
+            }
+            var query by remember { mutableStateOf("") }
+            Text("Выбрано: ${chosen.size}", color = C.muted, fontSize = 12.sp)
+            Field(query, "Поиск приложения") { query = it }
+            val shown = apps.filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }
+                .sortedByDescending { it.pkg in chosen }
+            if (apps.isEmpty()) Hint("Загружаю список приложений…")
+            shown.take(60).forEach { app ->
+                val on = app.pkg in chosen
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(if (on) C.accent.copy(alpha = 0.30f) else C.card2)
+                        .clickable { chosen = if (on) chosen - app.pkg else chosen + app.pkg; s.directApps = chosen }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(app.label, color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(app.pkg, color = C.muted, fontSize = 11.sp)
+                    }
+                    if (on) Icon(Icons.Filled.Check, null, tint = C.accentBright, modifier = Modifier.size(20.dp))
+                }
+            }
+            if (shown.size > 60) Hint("Показаны первые 60 — уточни поиск.")
+            BigButton("Применить") { a.changed(); a.toast("Прямой путь применён") }
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(title: String, value: String, color: Color?) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(title, color = C.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(value, color = color ?: C.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun IssueRow(title: String, text: String, fix: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text("⚠️ $title", color = C.warn, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(text, color = C.muted, fontSize = 12.sp)
+        }
+        Chip("Исправить", accent = true, onClick = fix)
     }
 }
 

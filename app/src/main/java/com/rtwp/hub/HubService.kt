@@ -62,6 +62,20 @@ class HubService : VpnService() {
         const val TUN_ADDR = "10.111.222.1"
         const val TUN_DNS = "10.111.222.2"
 
+        /** Локальные сети мимо VPN: 192.168/16, 172.16/12, 169.254/16 и 10/8 без нашей 10.111.222.0/24. */
+        val LAN_DIRECT: List<Pair<String, Int>> by lazy {
+            fun ip(v: Long) = "${v ushr 24 and 255}.${v ushr 16 and 255}.${v ushr 8 and 255}.${v and 255}"
+            val out = mutableListOf("192.168.0.0" to 16, "172.16.0.0" to 12, "169.254.0.0" to 16)
+            // 10.0.0.0/8 минус 10.111.222.0/24: на каждом шаге берём половину без «дырки»
+            val hole = (10L shl 24) or (111L shl 16) or (222L shl 8)
+            for (len in 9..24) {
+                val mask = (0xFFFFFFFFL shl (32 - len)) and 0xFFFFFFFFL
+                val other = (hole and mask) xor (1L shl (32 - len))
+                out += ip(other) to len
+            }
+            out
+        }
+
         private val _state = MutableStateFlow(State())
         val state: StateFlow<State> = _state
 
@@ -120,6 +134,7 @@ class HubService : VpnService() {
             }
             if (client != null) {
                 val key = listOf(url, s.dnsEnabled, s.hostsSource, s.ruDns, dpiOn, s.dpiStrategy(), s.dpiHosts.hashCode(), s.dpiDirect, s.dpiLearnReset, s.ytGoogleDns,
+                    s.directMode, s.directApps.hashCode(), s.directLan,
                     if (dpiOn && s.dpiStrategy() == DpiLearn.MARK) DpiLearn.netKey(this) else "")
                     .joinToString("|")
                 val cur = dns
@@ -253,7 +268,7 @@ class HubService : VpnService() {
                 .also { if (withDpi) it.addRoute("0.0.0.0", 0) else it.addRoute(TUN_DNS, 32) }
                 .setMtu(mtu)
                 .setBlocking(true)
-                .addDisallowedApplication(packageName)
+                .also { applyDirectPath(it, s, withDpi) }
                 .also { if (Build.VERSION.SDK_INT >= 29) it.setMetered(false) }
                 .establish()
         } catch (e: Exception) {
@@ -305,6 +320,31 @@ class HubService : VpnService() {
         dnsRef = t
         if (s.dnsEnabled) AppLog.i("DNS: запущен через ${client.url.substringAfter("//").substringBefore('/')}")
     }
+
+    /**
+     * «Прямой путь» — аналог flow offloading в роутере: что не нуждается в обходе, вообще не заходит в VPN
+     * (меньше задержка и расход батареи). По приложениям и локальным сетям (Android 13+).
+     */
+    private fun applyDirectPath(b: Builder, s: Settings, withDpi: Boolean) {
+        val apps = s.directApps.filter { it != packageName && installed(it) }
+        if (s.directMode == "only" && apps.isNotEmpty()) {
+            apps.forEach { try { b.addAllowedApplication(it) } catch (_: Exception) {} }
+            AppLog.i("Прямой путь: через RT Hub только ${apps.size} прил., остальные напрямую")
+        } else {
+            b.addDisallowedApplication(packageName)
+            if (s.directMode == "except" && apps.isNotEmpty()) {
+                apps.forEach { try { b.addDisallowedApplication(it) } catch (_: Exception) {} }
+                AppLog.i("Прямой путь: ${apps.size} прил. напрямую, мимо VPN")
+            }
+        }
+        if (withDpi && s.directLan && Build.VERSION.SDK_INT >= 33) {
+            try {
+                for ((net, len) in LAN_DIRECT) b.excludeRoute(android.net.IpPrefix(java.net.InetAddress.getByName(net), len))
+            } catch (e: Exception) { AppLog.w("Прямой путь: локальные сети — ${e.message}") }
+        }
+    }
+
+    private fun installed(pkg: String) = try { packageManager.getApplicationInfo(pkg, 0); true } catch (_: Exception) { false }
 
     private fun startDpiStats() {
         Thread {

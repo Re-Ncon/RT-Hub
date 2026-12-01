@@ -80,6 +80,24 @@ class Settings(ctx: Context) {
         get() = p.getString("dpi_quic_allow", null) ?: DEFAULT_QUIC_ALLOW
         set(v) = p.edit().putString("dpi_quic_allow", v).apply()
 
+    /**
+     * «Прямой путь» — что идёт мимо VPN (быстрее, но без обхода и без нашего DNS):
+     * all — все приложения через RT Hub; only — только выбранные; except — все, кроме выбранных.
+     */
+    var directMode: String
+        get() = p.getString("direct_mode", "all") ?: "all"
+        set(v) = p.edit().putString("direct_mode", v).apply()
+
+    /** Выбранные приложения (пакеты через запятую) для режимов only / except. */
+    var directApps: Set<String>
+        get() = (p.getString("direct_apps", "") ?: "").split(',').filter { it.isNotBlank() }.toSet()
+        set(v) = p.edit().putString("direct_apps", v.sorted().joinToString(",")).apply()
+
+    /** Домашняя и локальная сеть (192.168.x, 10.x, 172.16–31.x) мимо VPN — Android 13+. */
+    var directLan: Boolean
+        get() = p.getBoolean("direct_lan", true)
+        set(v) = p.edit().putBoolean("direct_lan", v).apply()
+
     /** Разрешить отладочные команды через intent (adb). По умолчанию выключено. */
     var adbLab: Boolean
         get() = p.getBoolean("adb_lab", false)
