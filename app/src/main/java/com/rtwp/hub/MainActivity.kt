@@ -151,8 +151,11 @@ private object C {
     val border = Color(0xFF2A2A30)
     val text = Color(0xFFECECEF)
     val muted = Color(0xFF9A9AA3)
-    val accent = Color(0xFFF5A623)
-    val onAccent = Color(0xFF1A1200)
+    /** Синий логотипа (улитка) — заливки: кнопки, переключатели, выбранное; текст на нём белый. */
+    val accent = Color(0xFF064481)
+    val onAccent = Color.White
+    /** Тот же синий светлее — для текста и тонких линий на тёмном фоне (иначе тёмно-синий не виден). */
+    val accentBright = Color(0xFF4A8FDB)
     val green = Color(0xFF3DDC84)
     val red = Color(0xFFFF5F57)
     val warn = Color(0xFFE0A000)
@@ -275,7 +278,7 @@ private fun Home(
         Column {
             Row {
                 Text("RT ", color = C.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Text("Hub", color = C.accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("Hub", color = C.accentBright, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             }
             Text("by Re-Ncon · v${BuildConfig.VERSION_NAME}", color = C.muted, fontSize = 13.sp)
         }
@@ -538,7 +541,7 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
         OutlinedTextField(
             value = allow, onValueChange = { allow = it }, minLines = 3, maxLines = 8,
             textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = C.text),
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = C.accent, unfocusedBorderColor = C.border, cursorColor = C.accent),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = C.accentBright, unfocusedBorderColor = C.border, cursorColor = C.accentBright),
             modifier = Modifier.fillMaxWidth()
         )
         Hint("YouTube на Tele2 работает только по QUIC: по TCP кэш-серверы видео недоступны.")
@@ -560,7 +563,7 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
             Text(ts.message, color = C.text, fontWeight = FontWeight.SemiBold)
             androidx.compose.material3.LinearProgressIndicator(
                 progress = { if (ts.count > 0) ts.current.toFloat() / ts.count else 0f },
-                color = C.accent, trackColor = C.card2, modifier = Modifier.fillMaxWidth()
+                color = C.accentBright, trackColor = C.card2, modifier = Modifier.fillMaxWidth()
             )
             BigButton("Остановить проверку", secondary = true) { DpiTester.stop() }
         } else {
@@ -653,7 +656,7 @@ private fun DpiPage(st: HubService.State, on: Boolean, s: Settings, a: Actions, 
             value = hosts, onValueChange = { hosts = it }, minLines = 6, maxLines = 14,
             textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = C.text),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = C.accent, unfocusedBorderColor = C.border, cursorColor = C.accent,
+                focusedBorderColor = C.accentBright, unfocusedBorderColor = C.border, cursorColor = C.accentBright,
             ),
             modifier = Modifier.fillMaxWidth()
         )
@@ -750,7 +753,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(3.dp).height(18.dp).background(C.accent, RoundedCornerShape(2.dp)))
+            Box(Modifier.width(3.dp).height(18.dp).background(C.accentBright, RoundedCornerShape(2.dp)))
             Spacer(Modifier.width(10.dp))
             Text(title, color = C.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
@@ -771,7 +774,7 @@ private fun Group(title: String) {
 private fun NavRow(icon: ImageVector, title: String, subtitle: String, active: Boolean, checked: Boolean?, onCheck: (Boolean) -> Unit = {}, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(C.card)
-            .border(1.dp, if (active) C.accent.copy(alpha = 0.35f) else C.border, RoundedCornerShape(14.dp))
+            .border(1.dp, if (active) C.accentBright.copy(alpha = 0.45f) else C.border, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -850,8 +853,8 @@ private fun Options(items: List<Pair<String, String>>, selected: String, onSelec
             Box {
                 Box(
                     Modifier.padding(top = 4.dp, end = 4.dp).clip(RoundedCornerShape(10.dp))
-                        .background(if (sel) C.accent.copy(alpha = 0.14f) else C.card2)
-                        .border(BorderStroke(if (sel) 2.dp else 1.dp, if (sel) C.accent else C.border), RoundedCornerShape(10.dp))
+                        .background(if (sel) C.accent.copy(alpha = 0.30f) else C.card2)
+                        .border(BorderStroke(if (sel) 2.dp else 1.dp, if (sel) C.accentBright else C.border), RoundedCornerShape(10.dp))
                         .clickable { onSelect(id) }.padding(horizontal = 14.dp, vertical = 9.dp)
                 ) { Text(title, color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
                 if (sel) Box(
@@ -874,8 +877,8 @@ private fun Field(value: String, label: String, number: Boolean = false, onChang
         value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
         keyboardOptions = if (number) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = C.accent, unfocusedBorderColor = C.border, focusedLabelColor = C.accent,
-            unfocusedLabelColor = C.muted, cursorColor = C.accent, focusedTextColor = C.text, unfocusedTextColor = C.text,
+            focusedBorderColor = C.accent, unfocusedBorderColor = C.border, focusedLabelColor = C.accentBright,
+            unfocusedLabelColor = C.muted, cursorColor = C.accentBright, focusedTextColor = C.text, unfocusedTextColor = C.text,
         ),
         modifier = Modifier.fillMaxWidth()
     )
